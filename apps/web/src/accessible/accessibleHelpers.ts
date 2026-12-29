@@ -10,6 +10,7 @@ import type {
   PlacedBuilding,
   PlayerState,
   PlotCoord,
+  ProductionOptionDef,
   SemanticObservation,
   TechDef,
 } from '@tatara/contracts';
@@ -53,11 +54,84 @@ export interface CityAidCounts {
   totalAided: number;
 }
 
+export interface WorkshopStaffingInfo {
+  isUnderstaffed: boolean;
+  staffingMultiplier: number;
+  staffingPct: number;
+  draftedCount: number;
+  calloutText: string | null;
+}
+
+export function getWorkshopStaffingInfo(
+  observation: SemanticObservation,
+  category: BuildingCategory | undefined,
+): WorkshopStaffingInfo {
+  const staffingMultiplier = observation.population.staffingMultiplier ?? 1;
+  const isUnderstaffed = category === 'production' && staffingMultiplier < 1;
+  const staffingPct = Math.round(staffingMultiplier * 100);
+  const draftedCount = Math.max(0, -observation.population.available);
+
+  return {
+    isUnderstaffed,
+    staffingMultiplier,
+    staffingPct,
+    draftedCount,
+    calloutText: isUnderstaffed
+      ? `⚠ Understaffed: ${staffingPct}% supply output (${draftedCount} workers levied)`
+      : null,
+  };
+}
+
+export function formatProductionOptionYield(
+  opt: ProductionOptionDef,
+  def: Pick<BuildingDef, 'category'>,
+  observation: SemanticObservation,
+  isMotivated = false,
+): string {
+  if (def.category === 'production' && opt.outputs.supplies !== undefined) {
+    const base = opt.outputs.supplies;
+    const happinessMult = observation.happiness.productivityMultiplier;
+    const staffingMult = observation.population.staffingMultiplier ?? 1;
+    const effective = Math.round(base * happinessMult * staffingMult * (isMotivated ? 2 : 1));
+    if (effective !== base) {
+      return `+${effective} supplies (base +${base})`;
+    }
+  }
+  return `+${formatResourceBundle(opt.outputs)}`;
+}
+
+export interface ActiveProductionYieldInfo {
+  optionName: string;
+  yieldText: string;
+}
+
+export function getActiveProductionYieldInfo(
+  placed: PlacedBuilding | null | undefined,
+  def: BuildingDef | null | undefined,
+  observation: SemanticObservation,
+  isMotivated = false,
+): ActiveProductionYieldInfo | null {
+  if (!placed?.activeProduction || !def?.productionOptions) return null;
+  const opt = def.productionOptions.find((o) => o.id === placed.activeProduction!.optionId);
+  if (!opt) return null;
+  return {
+    optionName: opt.name,
+    yieldText: formatProductionOptionYield(opt, def, observation, isMotivated),
+  };
+}
+
 export const ROTATION_FACING_MAP: Record<BuildingRotation, EntranceFacing> = {
   0: 'S',
   90: 'W',
   180: 'N',
   270: 'E',
+};
+
+export const FACING_ARROW_MAP: Record<EntranceFacing, string> = {
+  S: '▼',
+  W: '◀',
+  N: '▲',
+  E: '▶',
 };
 
 export function getNextRotation(rotation: BuildingRotation): BuildingRotation {
@@ -118,6 +192,36 @@ export const BUILDABLE_CATEGORY_ORDER: readonly BuildingCategory[] = [
   'cultural',
   'decoration',
   'road',
+];
+
+export type GridHighlightFilter =
+  | 'all'
+  | 'ready'
+  | 'idle'
+  | 'disconnected'
+  | 'residential'
+  | 'production'
+  | 'goods'
+  | 'cultural_deco'
+  | 'road';
+
+export interface GridFilterOption {
+  id: GridHighlightFilter;
+  label: string;
+  symbol: string;
+  swatchClass: string;
+}
+
+export const GRID_FILTER_OPTIONS: readonly GridFilterOption[] = [
+  { id: 'all', label: 'All', symbol: '⊞', swatchClass: 'town-swatch-all' },
+  { id: 'ready', label: 'Ready!', symbol: '!', swatchClass: 'town-swatch-ready' },
+  { id: 'idle', label: 'Idle', symbol: 'Z', swatchClass: 'town-swatch-idle' },
+  { id: 'disconnected', label: 'Disconnected', symbol: '⚠', swatchClass: 'town-swatch-disconnected' },
+  { id: 'residential', label: 'Residential', symbol: '⌂', swatchClass: 'town-swatch-residential' },
+  { id: 'production', label: 'Production', symbol: '⚒', swatchClass: 'town-swatch-production' },
+  { id: 'goods', label: 'Goods', symbol: '◈', swatchClass: 'town-swatch-goods' },
+  { id: 'cultural_deco', label: 'Cultural / Deco', symbol: '✿', swatchClass: 'town-swatch-cultural' },
+  { id: 'road', label: 'Roads', symbol: '═', swatchClass: 'town-swatch-road' },
 ];
 
 const BUILDING_ABBREVIATIONS: Record<string, string> = {
@@ -390,6 +494,73 @@ export function groupBuildingsByStatus(
   return { ready, idleProduction, inProgress, disconnected, passive };
 }
 
+export function getGridFilterCounts(
+  buildings: readonly BuildingStatusSummary[],
+  buildingDefMap: ReadonlyMap<string, BuildingDef>,
+): Record<GridHighlightFilter, number> {
+  const counts: Record<GridHighlightFilter, number> = {
+    all: buildings.length,
+    ready: 0,
+    idle: 0,
+    disconnected: 0,
+    residential: 0,
+    production: 0,
+    goods: 0,
+    cultural_deco: 0,
+    road: 0,
+  };
+
+  for (const b of buildings) {
+    const def = buildingDefMap.get(b.defId);
+    const hasProduction = Boolean(def?.productionOptions && def.productionOptions.length > 0);
+    const isDisconnected = Boolean((def?.requiresRoad || def?.category === 'road') && !b.connected);
+
+    if (b.status === 'ready') counts.ready++;
+    if (b.status === 'idle' && hasProduction) counts.idle++;
+    if (isDisconnected) counts.disconnected++;
+
+    if (b.category === 'residential') counts.residential++;
+    else if (b.category === 'production') counts.production++;
+    else if (b.category === 'goods') counts.goods++;
+    else if (b.category === 'cultural' || b.category === 'decoration') counts.cultural_deco++;
+    else if (b.category === 'road') counts.road++;
+  }
+
+  return counts;
+}
+
+export function matchesGridHighlightFilter(
+  cell: SpatialCell,
+  filter: GridHighlightFilter,
+): boolean {
+  if (filter === 'all') return true;
+  if (!cell.building) return false;
+
+  switch (filter) {
+    case 'ready':
+      return cell.statusTag === 'ready';
+    case 'idle':
+      return (
+        cell.statusTag === 'idle' &&
+        Boolean(cell.buildingDef?.productionOptions && cell.buildingDef.productionOptions.length > 0)
+      );
+    case 'disconnected':
+      return cell.statusTag === 'disconnected';
+    case 'residential':
+      return cell.building.category === 'residential';
+    case 'production':
+      return cell.building.category === 'production';
+    case 'goods':
+      return cell.building.category === 'goods';
+    case 'cultural_deco':
+      return (
+        cell.building.category === 'cultural' || cell.building.category === 'decoration'
+      );
+    case 'road':
+      return cell.building.category === 'road';
+  }
+}
+
 export interface BuildableCatalogEntry {
   def: BuildingDef;
   unlocked: boolean;
@@ -428,7 +599,8 @@ export function groupUnlockedBuildingsByCategory(
 
     const alreadyBuiltUnique = def.isUnique && builtDefIds.has(def.id);
     const canAffordCost = canAfford(state.inventory, def.buildCost);
-    const hasEnoughPopulation = def.populationRequired <= observation.population.available;
+    const hasEnoughPopulation =
+      def.populationRequired === 0 || observation.population.available >= def.populationRequired;
     const costSummary = formatResourceBundle(def.buildCost);
 
     const disabledReasons: string[] = [];
@@ -581,6 +753,15 @@ export type SpatialCellStatusTag =
   | 'empty'
   | 'locked';
 
+export type SpatialCellCategoryGroup = BuildingCategory | 'empty' | 'locked';
+
+export interface SpatialCellEdges {
+  top: boolean;
+  right: boolean;
+  bottom: boolean;
+  left: boolean;
+}
+
 export interface SpatialCell {
   col: number;
   row: number;
@@ -588,12 +769,16 @@ export interface SpatialCell {
   building: BuildingStatusWithAid | null;
   placedBuilding: PlacedBuildingWithAid | null;
   buildingDef: BuildingDef | null;
+  categoryGroup: SpatialCellCategoryGroup;
   aid: BuildingAidInfo;
   rotation: BuildingRotation;
   entranceFacing: EntranceFacing | null;
   entranceInfo: EntranceInfo | null;
   isEntranceTile: boolean;
+  entranceArrow: string;
   isOrigin: boolean;
+  isLabelTile: boolean;
+  edges: SpatialCellEdges;
   abbreviation: string;
   statusTag: SpatialCellStatusTag;
   statusMarker: string;
@@ -615,6 +800,8 @@ const EMPTY_AID_INFO: BuildingAidInfo = {
   gridMarker: '',
 };
 
+const ALL_EDGES: SpatialCellEdges = { top: true, right: true, bottom: true, left: true };
+
 function describeBuildingCellStatus(
   building: BuildingStatusSummary,
   def: BuildingDef | null,
@@ -630,7 +817,7 @@ function describeBuildingCellStatus(
   }
   switch (building.status) {
     case 'ready':
-      return { statusTag: 'ready', statusMarker: '$', text: 'Ready to collect' };
+      return { statusTag: 'ready', statusMarker: '!', text: 'Ready to collect' };
     case 'idle':
       return { statusTag: 'idle', statusMarker: 'Z', text: 'Idle' };
     case 'constructing':
@@ -697,6 +884,11 @@ export function buildSpatialGrid(
     }
   }
 
+  const sameBuilding = (col: number, row: number, instanceId: string): boolean => {
+    const neighbor = occupancy.get(encodeTile(col, row));
+    return neighbor?.building.instanceId === instanceId;
+  };
+
   const rows: SpatialCell[][] = [];
   for (let row = bounds.minRow; row <= bounds.maxRow; row++) {
     const rowCells: SpatialCell[] = [];
@@ -712,12 +904,16 @@ export function buildSpatialGrid(
           building: null,
           placedBuilding: null,
           buildingDef: null,
+          categoryGroup: 'locked',
           aid: EMPTY_AID_INFO,
           rotation: 0,
           entranceFacing: null,
           entranceInfo: null,
           isEntranceTile: false,
+          entranceArrow: '',
           isOrigin: false,
+          isLabelTile: false,
+          edges: ALL_EDGES,
           abbreviation: '×',
           statusTag: 'locked',
           statusMarker: '',
@@ -734,12 +930,16 @@ export function buildSpatialGrid(
           building: null,
           placedBuilding: null,
           buildingDef: null,
+          categoryGroup: 'empty',
           aid: EMPTY_AID_INFO,
           rotation: 0,
           entranceFacing: null,
           entranceInfo: null,
           isEntranceTile: false,
+          entranceArrow: '',
           isOrigin: false,
+          isLabelTile: false,
+          edges: ALL_EDGES,
           abbreviation: '·',
           statusTag: 'empty',
           statusMarker: '',
@@ -750,6 +950,10 @@ export function buildSpatialGrid(
 
       const { building, placedBuilding, buildingDef, footprint, rotation, entranceInfo } = entry;
       const isOrigin = building.col === col && building.row === row;
+      const labelCol = building.col + Math.floor((footprint.width - 1) / 2);
+      const labelRow = building.row + Math.floor((footprint.height - 1) / 2);
+      const isLabelTile = col === labelCol && row === labelRow;
+
       const isEntranceTile = Boolean(
         buildingDef?.requiresRoad &&
           entranceInfo &&
@@ -763,6 +967,13 @@ export function buildSpatialGrid(
       const aid = getBuildingAidInfo(building, placedBuilding, observation.timestampMs);
       const facing = entranceInfo?.facing ?? building.entranceFacing ?? ROTATION_FACING_MAP[rotation];
       const facingLabel = formatFacingDirection(facing);
+
+      const edges: SpatialCellEdges = {
+        top: !sameBuilding(col, row - 1, building.instanceId),
+        right: !sameBuilding(col + 1, row, building.instanceId),
+        bottom: !sameBuilding(col, row + 1, building.instanceId),
+        left: !sameBuilding(col - 1, row, building.instanceId),
+      };
 
       const roadPhrase =
         buildingDef?.category === 'road'
@@ -792,12 +1003,16 @@ export function buildSpatialGrid(
         building,
         placedBuilding,
         buildingDef,
+        categoryGroup: building.category,
         aid,
         rotation,
         entranceFacing: buildingDef?.requiresRoad ? facing : null,
         entranceInfo,
         isEntranceTile,
+        entranceArrow: isEntranceTile ? FACING_ARROW_MAP[facing] : '',
         isOrigin,
+        isLabelTile,
+        edges,
         abbreviation,
         statusTag: statusInfo.statusTag,
         statusMarker: statusInfo.statusMarker,

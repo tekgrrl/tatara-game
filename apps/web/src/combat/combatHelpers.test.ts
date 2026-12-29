@@ -1,23 +1,40 @@
 import { describe, expect, it } from 'vitest';
-import type { BattleState, CampaignSectorStatus } from '@tatara/contracts';
-import { CAMPAIGN_SECTORS, DEFAULT_GAME_DATA } from '@tatara/game-data';
-import { autoResolveBattle, executeBattleAction, startBattle } from '@tatara/sim-core';
+import type { AutoBattleClash, BattleState, CampaignSectorStatus } from '@tatara/contracts';
+import { CAMPAIGN_SECTORS, DEFAULT_GAME_DATA, UNITS } from '@tatara/game-data';
 import {
+  autoResolveBattle,
+  buildSemanticObservation,
+  createStarterPlayer,
+  executeBattleAction,
+  startBattle,
+} from '@tatara/sim-core';
+import {
+  MAX_SQUAD_SIZE,
   buildBattleCellAriaLabel,
   computeMoveAndAttackOrders,
   computeRecommendedMoves,
+  evaluateUnitLevyEligibility,
+  extractRewardTokens,
+  extractSectorTerrainBadges,
   formatArmySummary,
   formatAttackPreview,
   formatBattleOutcomeSummary,
+  formatClashMathFormula,
   formatDamageRange,
   formatEraName,
   formatRewardsSummary,
+  formatRngDeltaBadge,
+  formatSquadList,
+  formatVisibilityLabel,
   getActiveBattleUnit,
   getBattleCounts,
+  getOutcomeBadgeClass,
   getTerrainMeta,
   getUnitAt,
   getUnitMeta,
+  groupArmySlotTokens,
   groupSectorsByEra,
+  groupSquadTokens,
   moveBattleGridCursor,
 } from './combatHelpers';
 
@@ -61,19 +78,29 @@ describe('combatHelpers', () => {
       });
     });
 
-    it('provides clear unit metadata, army summaries, and reward strings', () => {
+    it('provides clear unit metadata including archer, army summaries, squad lists, and reward strings', () => {
       expect(getUnitMeta('spearfighter').shortCode).toBe('SP');
       expect(getUnitMeta('slinger').roleLabel).toContain('Ranged');
+      expect(getUnitMeta('archer')).toMatchObject({
+        name: 'Archer',
+        shortCode: 'AR',
+        symbol: '➶',
+      });
       expect(getUnitMeta('warrior').bonusSummary).toContain('Spearfighter');
-      expect(getUnitMeta('horseman').bonusSummary).toContain('Slinger');
+      expect(getUnitMeta('horseman').bonusSummary).toContain('Ranged');
 
       expect(
         formatArmySummary([
           { unitType: 'spearfighter', count: 2 },
-          { unitType: 'slinger', count: 1 },
+          { unitType: 'archer', count: 1 },
         ]),
-      ).toBe('2× Spearfighter, 1× Slinger');
+      ).toBe('2× Spearfighter, 1× Archer');
       expect(formatArmySummary([])).toBe('None');
+
+      expect(formatSquadList(['spearfighter', 'archer', 'spearfighter', 'slinger'])).toBe(
+        '2× Spearfighter, 1× Archer, 1× Slinger',
+      );
+      expect(formatSquadList([])).toBe('None');
 
       const flint = CAMPAIGN_SECTORS[0]!;
       const rewardsStr = formatRewardsSummary(flint.rewards, flint.scoreReward);
@@ -81,6 +108,29 @@ describe('combatHelpers', () => {
       expect(rewardsStr).toContain('80 Supplies');
       expect(rewardsStr).toContain('5 Stone');
       expect(rewardsStr).toContain('+60 Score');
+    });
+
+    it('extracts visual sector terrain badges, unit tokens, and compact reward chips for the 3-step HCI flow', () => {
+      const flint = CAMPAIGN_SECTORS[0]!;
+      const terrainBadges = extractSectorTerrainBadges(flint.terrainRows);
+      expect(terrainBadges.map((b) => b.type)).toContain('forest');
+      expect(terrainBadges.map((b) => b.type)).toContain('hills');
+
+      const enemyTokens = groupArmySlotTokens(flint.enemyArmy);
+      expect(enemyTokens).toEqual([
+        expect.objectContaining({ unitType: 'spearfighter', shortCode: 'SP', count: 2 }),
+      ]);
+
+      const squadTokens = groupSquadTokens(['spearfighter', 'archer', 'spearfighter']);
+      expect(squadTokens).toEqual([
+        expect.objectContaining({ unitType: 'spearfighter', count: 2 }),
+        expect.objectContaining({ unitType: 'archer', count: 1 }),
+      ]);
+
+      const rewardTokens = extractRewardTokens(flint.rewards, flint.scoreReward);
+      expect(rewardTokens.map((t) => t.kind)).toEqual(['coins', 'supplies', 'good', 'score']);
+      expect(rewardTokens[0]!.shortText).toContain('120');
+      expect(rewardTokens[2]!.shortText).toBe('5 Stone');
     });
 
     it('groups campaign sectors cleanly in Stone -> Bronze -> Iron era order', () => {
@@ -92,6 +142,89 @@ describe('combatHelpers', () => {
       expect(groups[1]!.sectors).toHaveLength(1);
       expect(groups[2]!.sectors).toHaveLength(1);
       expect(formatEraName('iron_age')).toBe('Iron Age');
+    });
+  });
+
+  describe('citizen levy eligibility and rationalizable auto-battle formatting', () => {
+    it('evaluates Stone Age levy eligibility, workshop draft preview, and Bronze Age locks', () => {
+      const nowMs = 1_700_000_000_000;
+      const state = createStarterPlayer(
+        { id: 'p_levy', name: 'Founder', cityName: 'Hearthstone', controller: 'human', nowMs },
+        DEFAULT_GAME_DATA,
+      );
+      const obs = buildSemanticObservation(state, nowMs, DEFAULT_GAME_DATA);
+
+      const spear = UNITS.find((u) => u.id === 'spearfighter')!;
+      const archer = UNITS.find((u) => u.id === 'archer')!;
+      const warrior = UNITS.find((u) => u.id === 'warrior')!;
+
+      const spearCheck = evaluateUnitLevyEligibility(spear, state, obs);
+      expect(spearCheck.canLevy).toBe(true);
+      expect(spearCheck.willDraftWorkshops).toBe(true);
+      expect(spearCheck.projectedStaffingPct).toBeLessThan(100);
+      expect(spearCheck.projectedStaffingPct).toBeGreaterThanOrEqual(50);
+
+      const archerCheck = evaluateUnitLevyEligibility(archer, state, obs);
+      expect(archerCheck.canLevy).toBe(true);
+
+      const warriorCheck = evaluateUnitLevyEligibility(warrior, state, obs);
+      expect(warriorCheck.canLevy).toBe(false);
+      expect(warriorCheck.reason).toContain('Bronze Age');
+
+      const fullState = {
+        ...state,
+        army: {
+          squad: Array.from({ length: MAX_SQUAD_SIZE }, () => 'spearfighter' as const),
+        },
+      };
+      const fullCheck = evaluateUnitLevyEligibility(spear, fullState, obs);
+      expect(fullCheck.canLevy).toBe(false);
+      expect(fullCheck.reason).toContain('Squad full');
+    });
+
+    it('formats RNG variance pills, outcome classes, visibility labels, and exact damage math formulas', () => {
+      expect(getOutcomeBadgeClass('Decisive Victory')).toBe('badge-ready');
+      expect(getOutcomeBadgeClass('Close Fight')).toBe('badge-warning');
+      expect(getOutcomeBadgeClass('Unfavorable')).toBe('badge-danger');
+      expect(formatVisibilityLabel('full')).toContain('All enemy units visible');
+
+      expect(formatRngDeltaBadge(11, 'Sharp high-ground volley')).toEqual({
+        label: '+11% · Sharp high-ground volley',
+        symbol: '▲',
+        tone: 'positive',
+      });
+      expect(formatRngDeltaBadge(1, 'Disciplined shield exchange')).toEqual({
+        label: '+1% · Disciplined shield exchange',
+        symbol: '•',
+        tone: 'neutral',
+      });
+      expect(formatRngDeltaBadge(-10, 'Boggy brush blunted strike')).toEqual({
+        label: '-10% · Boggy brush blunted strike',
+        symbol: '▼',
+        tone: 'negative',
+      });
+
+      const clash: AutoBattleClash = {
+        attackerSide: 'player',
+        attackerName: 'Archer',
+        attackerType: 'archer',
+        defenderName: 'Bronze Warrior',
+        defenderType: 'warrior',
+        baseDamage: 4.5,
+        counterMultiplier: 1.25,
+        terrainMultiplier: 1.2,
+        rngMultiplier: 1.1,
+        rngDeltaPct: 10,
+        rngReason: 'Sharp high-ground volley',
+        finalDamage: 7,
+        defenderHpBefore: 12,
+        defenderHpAfter: 5,
+        eliminated: false,
+        narrative: 'Your Archer loosed a sharp volley into Bronze Warrior.',
+      };
+      const formula = formatClashMathFormula(clash);
+      expect(formula).toContain('Base 4.5 × Counter 1.25× × Terrain 1.20× × Roll 1.10× (+10%) = 7 dmg');
+      expect(formula).toContain('HP 12 → 5');
     });
   });
 
@@ -222,7 +355,6 @@ describe('combatHelpers', () => {
       expect(recMoves.length).toBeLessThanOrEqual(4);
       expect(recMoves[0]!.reason.length).toBeGreaterThan(0);
 
-      // Position an enemy close enough for a move-and-attack order
       const active = getActiveBattleUnit(battle)!;
       const firstMove = battle.legalMoves[0]!;
       const closeBattle: BattleState = {

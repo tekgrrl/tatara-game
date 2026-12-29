@@ -70,7 +70,9 @@ export interface CityMetrics {
   connectivity: RoadConnectivity;
   populationTotal: number;
   populationUsed: number;
+  populationLevy: number;
   populationAvailable: number;
+  staffingMultiplier: number;
   happinessProvided: number;
   happinessRequired: number;
   happinessTier: HappinessTier;
@@ -105,7 +107,22 @@ export function computeCityMetrics(
     }
   }
 
-  const populationAvailable = populationTotal - populationUsed;
+  let populationLevy = 0;
+  for (const unitType of player.army?.squad ?? []) {
+    const unitDef = registry.units.get(unitType);
+    if (unitDef) {
+      populationLevy += unitDef.populationCost;
+    }
+  }
+
+  const populationAvailable = populationTotal - populationUsed - populationLevy;
+  const staffingMultiplier =
+    populationAvailable >= 0
+      ? 1.0
+      : Math.max(
+          0.5,
+          Number(((populationUsed + populationAvailable) / Math.max(1, populationUsed)).toFixed(2)),
+        );
   const happinessRequired = Math.max(0, populationTotal);
   const enthusiasticTarget = Math.ceil(happinessRequired * 1.4);
 
@@ -128,7 +145,9 @@ export function computeCityMetrics(
     connectivity,
     populationTotal,
     populationUsed,
+    populationLevy,
     populationAvailable,
+    staffingMultiplier,
     happinessProvided,
     happinessRequired,
     happinessTier,

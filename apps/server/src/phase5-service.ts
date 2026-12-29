@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type {
+  AutoBattleForecast,
+  AutoBattleReport,
   BattleAction,
   BattleState,
   CampaignSectorStatus,
@@ -7,7 +9,9 @@ import type {
   GoodsId,
   Guild,
   GuildMessage,
+  PlayerState,
   SemanticObservation,
+  UnitType,
   WonderInstance,
 } from '@tatara/contracts';
 import { DEFAULT_GAME_DATA, type GameDataRegistry } from '@tatara/game-data';
@@ -20,7 +24,9 @@ import {
   createRng,
   deductCost,
   executeBattleAction,
+  forecastAutoBattle,
   renderPersonaDialogue,
+  resolveAlgorithmicAutoBattle,
   startBattle,
   type SeededRng,
 } from '@tatara/sim-core';
@@ -432,12 +438,161 @@ export function getCampaignForPlayer(
   };
 }
 
+export function forecastBattleForPlayer(
+  db: TataraDatabase,
+  worldId: string,
+  playerId: string,
+  sectorId: string,
+  overrideSquad?: readonly UnitType[],
+  registry: GameDataRegistry = DEFAULT_GAME_DATA,
+): { ok: true; forecast: AutoBattleForecast } | { ok: false; status: number; error: string } {
+  const player = db.getPlayerRecord(playerId);
+  if (!player || player.worldId !== worldId) {
+    return { ok: false, status: 404, error: 'Player not found in world.' };
+  }
+  const sector = registry.getCampaignSector(sectorId);
+  if (!sector) {
+    return { ok: false, status: 404, error: `Unknown campaign sector: ${sectorId}` };
+  }
+
+  const squad = overrideSquad ?? player.state.army?.squad ?? [];
+  const forecast = forecastAutoBattle(sector, squad, registry);
+  return { ok: true, forecast };
+}
+
+export type RunAutoBattleResult =
+  | {
+      ok: true;
+      report: AutoBattleReport;
+      state: PlayerState;
+      observation: SemanticObservation;
+      sectors: CampaignSectorStatus[];
+    }
+  | { ok: false; status: number; error: string };
+
+export function runAutoBattleForPlayer(
+  db: TataraDatabase,
+  worldId: string,
+  playerId: string,
+  sectorId: string,
+  nowMs: number,
+  explicitSeed?: number,
+  registry: GameDataRegistry = DEFAULT_GAME_DATA,
+): RunAutoBattleResult {
+  const player = db.getPlayerRecord(playerId);
+  if (!player || player.worldId !== worldId) {
+    return { ok: false, status: 404, error: 'Player not found in world.' };
+  }
+  const sector = registry.getCampaignSector(sectorId);
+  if (!sector) {
+    return { ok: false, status: 404, error: `Unknown campaign sector: ${sectorId}` };
+  }
+
+  const squad = player.state.army?.squad ?? [];
+  if (squad.length < 1) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Levy at least 1 citizen unit into your Strike Squad before running Auto-Battle.',
+    };
+  }
+
+  const conquered = db.listConqueredSectors(worldId, playerId);
+  const alreadyConquered = conquered.has(sector.id);
+  const seed =
+    explicitSeed !== undefined
+      ? explicitSeed
+      : ((nowMs ^ (sector.order * 7919) ^ (squad.length * 1013)) & 0x7fffffff) || 1337;
+
+  const report = resolveAlgorithmicAutoBattle(sector, squad, seed, registry, {
+    alreadyConquered,
+  });
+
+  const { research } = applyLazyResearchRegen(player.state.research, nowMs);
+  let nextInventory = player.state.inventory;
+  let nextScore = player.state.score;
+
+  if (report.outcome === 'victory' && report.rewards) {
+    const added = addResources(nextInventory, report.rewards);
+    nextInventory = added.inventory;
+    nextScore += report.scoreReward;
+  }
+
+  const updatedState: PlayerState = {
+    ...player.state,
+    score: nextScore,
+    lastActiveAtMs: Math.max(player.state.lastActiveAtMs, nowMs),
+    research,
+    inventory: nextInventory,
+    army: { squad: report.playerSurvivors },
+  };
+
+  const events: DomainEvent[] = [
+    {
+      id: `ev_autobattle_${sector.id}_${playerId}_${nowMs}_${randomBytes(2).toString('hex')}`,
+      type: 'battle_resolved',
+      playerId,
+      timestampMs: nowMs,
+      summary:
+        report.outcome === 'victory'
+          ? `${player.name} won Auto-Battle at ${sector.name} (${report.playerSurvivors.length}/${report.playerInitialCount} survived, +${report.scoreReward} score).`
+          : `${player.name} was repelled at ${sector.name} (${report.enemyEliminatedCount}/${report.enemyTotalCount} defenders defeated).`,
+      payload: {
+        sectorId: sector.id,
+        sectorName: sector.name,
+        outcome: report.outcome,
+        seed: report.seed,
+        survivors: report.playerSurvivors.length,
+        casualties: report.playerCasualties.length,
+      },
+    },
+  ];
+
+  if (report.outcome === 'victory' && !alreadyConquered) {
+    events.push({
+      id: `ev_sector_${sector.id}_${playerId}_${nowMs}`,
+      type: 'sector_conquered',
+      playerId,
+      timestampMs: nowMs,
+      summary: `${player.name} conquered ${sector.name} (+${sector.scoreReward} score)!`,
+      payload: {
+        sectorId: sector.id,
+        sectorName: sector.name,
+        rewards: sector.rewards,
+        scoreReward: sector.scoreReward,
+      },
+    });
+  }
+
+  db.transaction(() => {
+    db.upsertPlayer(worldId, updatedState, { nowMs });
+    if (report.outcome === 'victory' && !alreadyConquered) {
+      db.markSectorConquered(worldId, playerId, sector.id, nowMs);
+    }
+    db.insertEvents(worldId, events);
+  });
+
+  const observation = buildSemanticObservation(updatedState, nowMs, registry, {
+    compactActions: true,
+  });
+  const campaign = getCampaignForPlayer(db, worldId, playerId, registry);
+
+  return {
+    ok: true,
+    report,
+    state: updatedState,
+    observation,
+    sectors: campaign.sectors,
+  };
+}
+
 export function startBattleForPlayer(
   db: TataraDatabase,
   worldId: string,
   playerId: string,
   sectorId: string,
   nowMs: number,
+  overrideSquad?: readonly UnitType[],
   registry: GameDataRegistry = DEFAULT_GAME_DATA,
 ): { ok: true; battle: BattleState } | { ok: false; status: number; error: string } {
   const player = db.getPlayerRecord(playerId);
@@ -447,6 +602,15 @@ export function startBattleForPlayer(
   const sector = registry.getCampaignSector(sectorId);
   if (!sector) {
     return { ok: false, status: 404, error: `Unknown campaign sector: ${sectorId}` };
+  }
+
+  const squad = overrideSquad ?? player.state.army?.squad ?? [];
+  if (squad.length < 1) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Levy at least 1 citizen unit into your Strike Squad before launching a battle.',
+    };
   }
 
   // If player already had an abandoned active battle, mark it retreated cleanly before starting a new one
@@ -464,7 +628,7 @@ export function startBattleForPlayer(
 
   const battleId = `bat_${randomBytes(4).toString('hex')}`;
   const seed = (nowMs ^ (sector.order * 7919)) & 0x7fffffff;
-  const battle = startBattle(sector, sector.playerArmy, seed, battleId, registry);
+  const battle = startBattle(sector, squad, seed, battleId, registry);
   db.upsertBattle(worldId, playerId, battle, nowMs);
 
   return { ok: true, battle };
@@ -482,17 +646,27 @@ function finalizeBattleRewardsIfVictory(
   let updatedState = player.state;
   let rewardsGranted = false;
 
+  if (battle.status === 'victory' || battle.status === 'defeat') {
+    const survivingSquad = battle.units
+      .filter((u) => u.owner === 'player' && u.hp > 0)
+      .map((u) => u.unitType);
+    updatedState = {
+      ...updatedState,
+      army: { squad: survivingSquad },
+    };
+  }
+
   if (battle.status === 'victory') {
     const conquered = db.listConqueredSectors(worldId, playerId);
     const alreadyConquered = conquered.has(battle.sectorId);
     const sector = registry.getCampaignSector(battle.sectorId);
 
     if (sector && !alreadyConquered) {
-      const added = addResources(player.state.inventory, sector.rewards);
+      const added = addResources(updatedState.inventory, sector.rewards);
       updatedState = {
-        ...player.state,
-        score: player.state.score + sector.scoreReward,
-        lastActiveAtMs: Math.max(player.state.lastActiveAtMs, nowMs),
+        ...updatedState,
+        score: updatedState.score + sector.scoreReward,
+        lastActiveAtMs: Math.max(updatedState.lastActiveAtMs, nowMs),
         inventory: added.inventory,
       };
       rewardsGranted = true;
@@ -516,19 +690,21 @@ function finalizeBattleRewardsIfVictory(
       });
     } else if (sector) {
       // Skirmish replay reward (25% coins/supplies + 10 score)
-      const added = addResources(player.state.inventory, {
+      const added = addResources(updatedState.inventory, {
         coins: Math.round((sector.rewards.coins ?? 0) * 0.25),
         supplies: Math.round((sector.rewards.supplies ?? 0) * 0.25),
       });
       updatedState = {
-        ...player.state,
-        score: player.state.score + 10,
-        lastActiveAtMs: Math.max(player.state.lastActiveAtMs, nowMs),
+        ...updatedState,
+        score: updatedState.score + 10,
+        lastActiveAtMs: Math.max(updatedState.lastActiveAtMs, nowMs),
         inventory: added.inventory,
       };
       rewardsGranted = true;
       db.upsertPlayer(worldId, updatedState, { nowMs });
     }
+  } else if (battle.status === 'defeat') {
+    db.upsertPlayer(worldId, updatedState, { nowMs });
   }
 
   const observation = buildSemanticObservation(updatedState, nowMs, registry, {

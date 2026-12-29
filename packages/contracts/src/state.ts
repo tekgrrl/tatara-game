@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BuildingRotationSchema, ControllerTypeSchema, EraIdSchema } from './common.js';
+import { UnitTypeSchema } from './combat.js';
 
 export const ActiveProductionSchema = z.object({
   optionId: z.string().min(1),
@@ -50,6 +51,11 @@ export const InventoryStateSchema = z.object({
 });
 export type InventoryState = z.infer<typeof InventoryStateSchema>;
 
+export const ArmyStateSchema = z.object({
+  squad: z.array(UnitTypeSchema).max(8),
+});
+export type ArmyState = z.infer<typeof ArmyStateSchema>;
+
 export const PlayerStateSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -70,6 +76,7 @@ export const PlayerStateSchema = z.object({
   inventory: InventoryStateSchema,
   research: ResearchStateSchema,
   city: CityStateSchema,
+  army: ArmyStateSchema.optional(),
 });
 export type PlayerState = z.infer<typeof PlayerStateSchema>;
 
@@ -93,6 +100,9 @@ export const DomainEventSchema = z.object({
     'wonder_built',
     'wonder_leveled',
     'sector_conquered',
+    'unit_levied',
+    'unit_dismissed',
+    'battle_resolved',
   ]),
   playerId: z.string().min(1),
   timestampMs: z.number().int().min(0),

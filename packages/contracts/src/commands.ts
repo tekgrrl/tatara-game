@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BuildingRotationSchema } from './common.js';
+import { UnitTypeSchema } from './combat.js';
 
 export const PlaceBuildingCommandSchema = z.object({
   type: z.literal('place_building'),
@@ -59,6 +60,16 @@ export const UpdateAgentNotesCommandSchema = z.object({
   notes: z.string().max(1000),
 });
 
+export const LevyUnitCommandSchema = z.object({
+  type: z.literal('levy_unit'),
+  unitType: UnitTypeSchema,
+});
+
+export const DismissUnitCommandSchema = z.object({
+  type: z.literal('dismiss_unit'),
+  index: z.number().int().min(0).max(7),
+});
+
 export const GameCommandSchema = z.discriminatedUnion('type', [
   PlaceBuildingCommandSchema,
   MoveBuildingCommandSchema,
@@ -70,6 +81,8 @@ export const GameCommandSchema = z.discriminatedUnion('type', [
   UnlockTechCommandSchema,
   PlaceExpansionCommandSchema,
   UpdateAgentNotesCommandSchema,
+  LevyUnitCommandSchema,
+  DismissUnitCommandSchema,
 ]);
 export type GameCommand = z.infer<typeof GameCommandSchema>;
 

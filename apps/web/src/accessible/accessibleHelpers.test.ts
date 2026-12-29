@@ -12,16 +12,21 @@ import {
   formatBuildingSummary,
   formatDurationCompact,
   formatDurationLong,
+  formatProductionOptionYield,
   formatRotationLabel,
+  getActiveProductionYieldInfo,
   getBuildingAbbreviation,
   getBuildingAidInfo,
+  getGridFilterCounts,
   getNextRotation,
   getSellEligibility,
   getUnlockedGridBounds,
+  getWorkshopStaffingInfo,
   groupBuildingsByStatus,
   groupTechsByEra,
   groupUnlockedBuildingsByCategory,
   indexBuildingDefs,
+  matchesGridHighlightFilter,
   moveGridCursor,
   type BuildingStatusWithAid,
   type PlacedBuildingWithAid,
@@ -168,6 +173,38 @@ describe('accessibleHelpers', () => {
       const allIds = groups.flatMap((g) => g.entries.map((e) => e.def.id));
       expect(allIds).not.toContain('stilt_house');
       expect(allIds).toContain('dirt_trail');
+    });
+
+    it('keeps 0-population buildings buildable when available population is negative from Citizen Levy', () => {
+      const { state, observation } = makeFixture();
+      const leviedObs = {
+        ...observation,
+        population: { total: 28, used: 40, available: -12 },
+      };
+
+      const groups = groupUnlockedBuildingsByCategory(state, leviedObs, GAME_DATA);
+      const allEntries = groups.flatMap((g) => g.entries);
+
+      const dirtTrail = allEntries.find((e) => e.def.id === 'dirt_trail')!;
+      const hut = allEntries.find((e) => e.def.id === 'hut')!;
+      const obelisk = allEntries.find((e) => e.def.id === 'stone_obelisk')!;
+      const hunter = allEntries.find((e) => e.def.id === 'hunter')!;
+
+      expect(dirtTrail.hasEnoughPopulation).toBe(true);
+      expect(dirtTrail.canBuildNow).toBe(true);
+      expect(dirtTrail.disabledReasons).toHaveLength(0);
+
+      expect(hut.hasEnoughPopulation).toBe(true);
+      expect(hut.canBuildNow).toBe(true);
+      expect(hut.disabledReasons).toHaveLength(0);
+
+      expect(obelisk.hasEnoughPopulation).toBe(true);
+      expect(obelisk.canBuildNow).toBe(true);
+      expect(obelisk.disabledReasons).toHaveLength(0);
+
+      expect(hunter.hasEnoughPopulation).toBe(false);
+      expect(hunter.canBuildNow).toBe(false);
+      expect(hunter.disabledReasons).toContain('Need 28 available population (have -12)');
     });
 
     it('evaluates sell eligibility safely for Town Hall and occupied housing', () => {
@@ -500,6 +537,118 @@ describe('accessibleHelpers', () => {
       expect(evalNorth.canPlace).toBe(true);
       expect(evalNorth.entranceConnected).toBe(true);
       expect(evalNorth.entranceFeedback).toContain('faces North onto connected road — Active!');
+    });
+  });
+
+  describe('FoE-style town overview highlight filters and multi-tile block geometry', () => {
+    it('computes accurate building filter counts and cell highlight matches', () => {
+      const { state, observation } = makeFixture();
+      const defMap = indexBuildingDefs(GAME_DATA.buildings);
+      const counts = getGridFilterCounts(observation.buildings, defMap);
+
+      expect(counts.all).toBe(observation.buildings.length);
+      expect(counts.residential).toBe(2);
+      expect(counts.production).toBe(1);
+      expect(counts.idle).toBe(1);
+      expect(counts.cultural_deco).toBe(2);
+      expect(counts.road).toBeGreaterThanOrEqual(10);
+      expect(counts.disconnected).toBe(0);
+
+      const grid = buildSpatialGrid(state, observation, GAME_DATA);
+      const hunter = observation.buildings.find((b) => b.defId === 'hunter')!;
+      const hut = observation.buildings.find((b) => b.defId === 'hut')!;
+      const obelisk = observation.buildings.find((b) => b.defId === 'stone_obelisk')!;
+      const hunterCell = grid.rows[hunter.row]![hunter.col]!;
+      const hutCell = grid.rows[hut.row]![hut.col]!;
+      const obeliskCell = grid.rows[obelisk.row]![obelisk.col]!;
+      const emptyCell = grid.rows[11]![11]!;
+
+      expect(matchesGridHighlightFilter(hunterCell, 'production')).toBe(true);
+      expect(matchesGridHighlightFilter(hunterCell, 'idle')).toBe(true);
+      expect(matchesGridHighlightFilter(hunterCell, 'residential')).toBe(false);
+
+      expect(matchesGridHighlightFilter(hutCell, 'residential')).toBe(true);
+      expect(matchesGridHighlightFilter(hutCell, 'production')).toBe(false);
+
+      expect(matchesGridHighlightFilter(obeliskCell, 'cultural_deco')).toBe(true);
+      expect(matchesGridHighlightFilter(emptyCell, 'production')).toBe(false);
+      expect(matchesGridHighlightFilter(emptyCell, 'all')).toBe(true);
+    });
+
+    it('computes multi-tile building perimeter edges, single label tile, and doorway arrow', () => {
+      const { state, observation } = makeFixture();
+      const grid = buildSpatialGrid(state, observation, GAME_DATA);
+
+      // Town Hall is 4x4 at (0,0)..(3,3)
+      const thTopLeft = grid.rows[0]![0]!;
+      expect(thTopLeft.edges).toEqual({ top: true, right: false, bottom: false, left: true });
+      const thInterior = grid.rows[1]![1]!;
+      expect(thInterior.edges).toEqual({ top: false, right: false, bottom: false, left: false });
+      expect(thInterior.isLabelTile).toBe(true);
+      expect(thTopLeft.isLabelTile).toBe(false);
+
+      // Starter Hunter Camp is 3x3 at (5,4) rotated 90° -> entrance tile at (5,5) facing West ('◀')
+      const hunterEntrance = grid.rows[5]![5]!;
+      expect(hunterEntrance.isEntranceTile).toBe(true);
+      expect(hunterEntrance.entranceArrow).toBe('◀');
+    });
+  });
+
+  describe('workshop levy understaffing and effective yield formatting', () => {
+    it('detects understaffed workshops and formats effective vs base supply yields', () => {
+      const { state, observation, nowMs } = makeFixture();
+      const hunterDef = GAME_DATA.buildings.find((b) => b.id === 'hunter')!;
+      const deerTrack = hunterDef.productionOptions![0]!;
+
+      const understaffedObs = {
+        ...observation,
+        population: { total: 28, used: 43, available: -15, levied: 15, staffingMultiplier: 0.5 },
+        happiness: { ...observation.happiness, productivityMultiplier: 1.0 },
+      };
+
+      const info = getWorkshopStaffingInfo(understaffedObs, 'production');
+      expect(info.isUnderstaffed).toBe(true);
+      expect(info.staffingPct).toBe(50);
+      expect(info.draftedCount).toBe(15);
+      expect(info.calloutText).toBe('⚠ Understaffed: 50% supply output (15 workers levied)');
+
+      // Non-production buildings should not show workshop understaffing warning
+      expect(getWorkshopStaffingInfo(understaffedObs, 'residential').isUnderstaffed).toBe(false);
+
+      // Base +7 supplies * 1.0 happiness * 0.5 staffing = +4 supplies (base +7)
+      expect(formatProductionOptionYield(deerTrack, hunterDef, understaffedObs, false)).toBe(
+        '+4 supplies (base +7)',
+      );
+
+      // Enthusiastic (1.2x) + 0.5 staffing + Motivated (2x): 7 * 1.2 * 0.5 * 2 = 8.4 -> +8 supplies (base +7)
+      const enthusiasticObs = {
+        ...understaffedObs,
+        happiness: { ...understaffedObs.happiness, productivityMultiplier: 1.2 },
+      };
+      expect(formatProductionOptionYield(deerTrack, hunterDef, enthusiasticObs, true)).toBe(
+        '+8 supplies (base +7)',
+      );
+
+      // Active production lookup
+      const hunterPlaced = state.city.buildings.find((b) => b.defId === 'hunter')!;
+      const activeHunter = {
+        ...hunterPlaced,
+        activeProduction: {
+          optionId: deerTrack.id,
+          startedAtMs: nowMs,
+          completesAtMs: nowMs + deerTrack.durationSec * 1000,
+        },
+      };
+      const activeInfo = getActiveProductionYieldInfo(
+        activeHunter,
+        hunterDef,
+        understaffedObs,
+        false,
+      );
+      expect(activeInfo).toEqual({
+        optionName: deerTrack.name,
+        yieldText: '+4 supplies (base +7)',
+      });
     });
   });
 });

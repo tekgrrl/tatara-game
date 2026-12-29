@@ -7,6 +7,7 @@ import type {
   LegalBattleAttack,
   LegalBattleMove,
   TerrainType,
+  UnitType,
 } from '@tatara/contracts';
 import { DEFAULT_GAME_DATA, type GameDataRegistry } from '@tatara/game-data';
 import { createRng, type SeededRng } from './rng.js';
@@ -437,6 +438,20 @@ function advanceEnemyTurns(battle: BattleState, rng: SeededRng): BattleState {
   return hydrateLegalActions(current);
 }
 
+function normalizeArmySlots(
+  input: readonly ArmySlot[] | readonly UnitType[],
+): ArmySlot[] {
+  if (input.length === 0) return [];
+  if (typeof input[0] === 'string') {
+    const counts = new Map<UnitType, number>();
+    for (const u of input as readonly UnitType[]) {
+      counts.set(u, (counts.get(u) ?? 0) + 1);
+    }
+    return [...counts.entries()].map(([unitType, count]) => ({ unitType, count }));
+  }
+  return [...(input as readonly ArmySlot[])];
+}
+
 function spawnArmy(
   slots: readonly ArmySlot[],
   owner: 'player' | 'enemy',
@@ -446,28 +461,40 @@ function spawnArmy(
 ): BattleUnit[] {
   const units: BattleUnit[] = [];
   let idx = 1;
-  const startCol = owner === 'player' ? 0 : gridWidth - 1;
-  const secondCol = owner === 'player' ? 1 : gridWidth - 2;
+  const backCol = owner === 'player' ? 0 : gridWidth - 1;
+  const frontCol = owner === 'player' ? 1 : gridWidth - 2;
+  const preferredRows = [1, 3, 2, 4, 0, 5];
 
   for (const slot of slots) {
     const def = registry.getUnit(slot.unitType);
     for (let i = 0; i < slot.count; i++) {
-      const row = Math.min(gridHeight - 1, Math.floor(((units.length % gridHeight) * gridHeight) / Math.max(1, Math.min(gridHeight, 4))) % gridHeight);
-      // Clean vertical spread across rows 1, 3, 2, 4, 0, 5
-      const preferredRows = [1, 3, 2, 4, 0, 5];
-      const spawnRow = preferredRows[units.length % preferredRows.length]!;
-      const col = def.attackRange > 1 ? startCol : secondCol;
-      // Avoid collision on same tile
       const occupied = (c: number, r: number) => units.some((u) => u.col === c && u.row === r);
-      let finalCol = col;
-      let finalRow = spawnRow;
-      if (occupied(finalCol, finalRow)) {
-        finalCol = finalCol === startCol ? secondCol : startCol;
+      const primaryCol = def.attackRange > 1 ? backCol : frontCol;
+      const secondaryCol = primaryCol === backCol ? frontCol : backCol;
+
+      let finalCol = primaryCol;
+      let finalRow = preferredRows[units.length % preferredRows.length]!;
+      let placed = false;
+
+      if (!occupied(finalCol, finalRow)) {
+        placed = true;
       }
-      if (occupied(finalCol, finalRow)) {
-        for (let r = 0; r < gridHeight; r++) {
-          if (!occupied(finalCol, r)) {
+      if (!placed) {
+        for (const r of preferredRows) {
+          if (r < gridHeight && !occupied(primaryCol, r)) {
+            finalCol = primaryCol;
             finalRow = r;
+            placed = true;
+            break;
+          }
+        }
+      }
+      if (!placed) {
+        for (const r of preferredRows) {
+          if (r < gridHeight && !occupied(secondaryCol, r)) {
+            finalCol = secondaryCol;
+            finalRow = r;
+            placed = true;
             break;
           }
         }
@@ -491,7 +518,6 @@ function spawnArmy(
         bonusAttack: def.bonusAttack,
         hasActedThisRound: false,
       });
-      void row;
     }
   }
   return units;
@@ -499,12 +525,13 @@ function spawnArmy(
 
 export function startBattle(
   sector: CampaignSectorDef,
-  playerArmy: readonly ArmySlot[] = sector.playerArmy,
+  playerArmy: readonly ArmySlot[] | readonly UnitType[] = sector.playerArmy,
   seed = 1337,
   battleId = `battle_${sector.id}_${seed}`,
   registry: GameDataRegistry = DEFAULT_GAME_DATA,
 ): BattleState {
-  const playerUnits = spawnArmy(playerArmy, 'player', sector.gridWidth, sector.gridHeight, registry);
+  const playerSlots = normalizeArmySlots(playerArmy);
+  const playerUnits = spawnArmy(playerSlots, 'player', sector.gridWidth, sector.gridHeight, registry);
   const enemyUnits = spawnArmy(
     sector.enemyArmy,
     'enemy',

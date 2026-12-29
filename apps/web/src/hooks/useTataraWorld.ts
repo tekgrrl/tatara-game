@@ -1,17 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  AutoBattleForecast,
+  AutoBattleReport,
   BattleAction,
   BattleState,
   CampaignSectorStatus,
+  EraId,
   GameCommand,
   GoodsId,
   Guild,
   PlacementCandidate,
   PlayerState,
   SemanticObservation,
+  UnitType,
   WonderDef,
   WonderInstance,
 } from '@tatara/contracts';
+import { playEraAdvanceFanfare } from '../audio/fanfare';
+import type { EraCelebrationData } from '../components/EraAdvanceModal';
 import {
   acceptTradeOfferRequest,
   aidNeighborRequest,
@@ -36,10 +42,12 @@ import {
   fetchTrades,
   fetchVisitCity,
   fetchWonders,
+  forecastBattleRequest,
   joinGuildRequest,
   leaveGuildRequest,
   postGuildMessageRequest,
   retreatBattleRequest,
+  runAutoBattleRequest,
   startBattleRequest,
   tickWorld,
 } from '../api';
@@ -58,6 +66,7 @@ import type {
 export interface UseTataraWorldOptions {
   worldId?: string;
   pollIntervalMs?: number;
+  soundEnabled?: boolean;
   onAnnounce?: (message: string) => void;
 }
 
@@ -82,6 +91,9 @@ export interface UseTataraWorldResult {
   wonderDefs: WonderDef[];
   campaignSectors: CampaignSectorStatus[];
   activeBattle: BattleState | null;
+  lastAutoBattleReport: AutoBattleReport | null;
+  eraCelebration: EraCelebrationData | null;
+  dismissEraCelebration: () => void;
   visitingCity: VisitCityResponse | null;
   feed: FeedEvent[];
   telemetry: TelemetryResponse | null;
@@ -107,6 +119,11 @@ export interface UseTataraWorldResult {
   postGuildMessage: (guildId: string, body: string) => Promise<boolean>;
   buildWonder: (defId: string) => Promise<boolean>;
   contributeWonder: (wonderId: string, points: number) => Promise<void>;
+  levyUnit: (unitType: UnitType) => Promise<void>;
+  dismissUnit: (index: number) => Promise<void>;
+  fetchBattleForecast: (sectorId: string) => Promise<AutoBattleForecast>;
+  runAutoBattle: (sectorId: string) => Promise<void>;
+  clearAutoBattleReport: () => void;
   startBattle: (sectorId: string) => Promise<void>;
   executeBattleAction: (battleId: string, action: BattleAction) => Promise<void>;
   autoResolveBattle: (battleId: string) => Promise<void>;
@@ -134,6 +151,8 @@ export function useTataraWorld(options: UseTataraWorldOptions = {}): UseTataraWo
   const pollIntervalMs = options.pollIntervalMs ?? 15_000;
   const onAnnounceRef = useRef(options.onAnnounce);
   onAnnounceRef.current = options.onAnnounce;
+  const soundEnabledRef = useRef(options.soundEnabled ?? true);
+  soundEnabledRef.current = options.soundEnabled ?? true;
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -155,6 +174,8 @@ export function useTataraWorld(options: UseTataraWorldOptions = {}): UseTataraWo
   const [wonderDefs, setWonderDefs] = useState<WonderDef[]>([]);
   const [campaignSectors, setCampaignSectors] = useState<CampaignSectorStatus[]>([]);
   const [activeBattle, setActiveBattle] = useState<BattleState | null>(null);
+  const [lastAutoBattleReport, setLastAutoBattleReport] = useState<AutoBattleReport | null>(null);
+  const [eraCelebration, setEraCelebration] = useState<EraCelebrationData | null>(null);
   const [visitingCity, setVisitingCity] = useState<VisitCityResponse | null>(null);
   const [feed, setFeed] = useState<FeedEvent[]>([]);
   const [telemetry, setTelemetry] = useState<TelemetryResponse | null>(null);
@@ -342,6 +363,36 @@ export function useTataraWorld(options: UseTataraWorldOptions = {}): UseTataraWo
         if (res.events.length > 0) {
           const summary = res.events.map((ev) => ev.summary).join(' ');
           announce(summary);
+
+          const eraEvent = res.events.find((ev) => ev.type === 'era_advanced');
+          if (eraEvent) {
+            const techEvent = res.events.find((ev) => ev.type === 'tech_unlocked');
+            const fromEra = (eraEvent.payload.fromEra as EraId | undefined) ?? 'stone_age';
+            const toEra = (eraEvent.payload.toEra as EraId | undefined) ?? res.state.era;
+            const techId =
+              typeof techEvent?.payload.techId === 'string'
+                ? techEvent.payload.techId
+                : undefined;
+            const unlockedBuildingIds = Array.isArray(techEvent?.payload.unlocksBuildings)
+              ? techEvent.payload.unlocksBuildings.map(String)
+              : [];
+            const grantsExpansions =
+              typeof techEvent?.payload.grantsExpansions === 'number'
+                ? techEvent.payload.grantsExpansions
+                : 0;
+
+            setEraCelebration({
+              id: eraEvent.id,
+              fromEra,
+              toEra,
+              techId,
+              unlockedBuildingIds,
+              grantsExpansions,
+            });
+            if (soundEnabledRef.current) {
+              playEraAdvanceFanfare();
+            }
+          }
         } else {
           announce(`Executed ${command.type.replaceAll('_', ' ')}.`);
         }
@@ -702,6 +753,70 @@ export function useTataraWorld(options: UseTataraWorldOptions = {}): UseTataraWo
     [announce, syncAfterMutation, worldId],
   );
 
+  /* === Phase 5+: Citizen Levy Squads, Forecast & Up-Front Auto-Battle === */
+
+  const levyUnit = useCallback(
+    async (unitType: UnitType) => {
+      await executeCommand({ type: 'levy_unit', unitType });
+    },
+    [executeCommand],
+  );
+
+  const dismissUnit = useCallback(
+    async (index: number) => {
+      await executeCommand({ type: 'dismiss_unit', index });
+    },
+    [executeCommand],
+  );
+
+  const fetchBattleForecast = useCallback(
+    async (sectorId: string): Promise<AutoBattleForecast> => {
+      const pid = playerIdRef.current;
+      if (!pid) {
+        throw new Error('No active player loaded.');
+      }
+      const res = await forecastBattleRequest(worldId, pid, sectorId);
+      return res.forecast;
+    },
+    [worldId],
+  );
+
+  const runAutoBattle = useCallback(
+    async (sectorId: string) => {
+      const pid = playerIdRef.current;
+      if (!pid) return;
+      setBusy(true);
+      setActionError(null);
+      try {
+        const res = await runAutoBattleRequest(worldId, pid, sectorId);
+        setLastAutoBattleReport(res.report);
+        setState(res.state);
+        setObservation(res.observation);
+        setCampaignSectors(res.sectors);
+        const survived = res.report.playerSurvivors.length;
+        const fallen = res.report.playerCasualties.length;
+        announce(
+          res.report.outcome === 'victory'
+            ? `Auto-battle victory at ${res.report.sectorName}! ${survived} of ${res.report.playerInitialCount} units survived (${fallen} fallen).${res.report.rewardsGranted ? ' Sector conquered and rewards claimed.' : ''}`
+            : `Auto-battle defeat at ${res.report.sectorName}. ${survived} survived, ${fallen} fallen.`,
+        );
+        await syncAfterMutation(pid);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Auto-battle failed.';
+        setActionError(message);
+        announce(`Auto-battle failed: ${message}`);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [announce, syncAfterMutation, worldId],
+  );
+
+  const clearAutoBattleReport = useCallback(() => {
+    setLastAutoBattleReport(null);
+    announce('Returned to the Campaign Map.');
+  }, [announce]);
+
   /* === Phase 5: Campaign Map & Tactical Combat === */
 
   const startBattle = useCallback(
@@ -817,6 +932,7 @@ export function useTataraWorld(options: UseTataraWorldOptions = {}): UseTataraWo
   }, [announce]);
 
   const clearActionError = useCallback(() => setActionError(null), []);
+  const dismissEraCelebration = useCallback(() => setEraCelebration(null), []);
 
   return {
     loading,
@@ -839,6 +955,9 @@ export function useTataraWorld(options: UseTataraWorldOptions = {}): UseTataraWo
     wonderDefs,
     campaignSectors,
     activeBattle,
+    lastAutoBattleReport,
+    eraCelebration,
+    dismissEraCelebration,
     visitingCity,
     feed,
     telemetry,
@@ -859,6 +978,11 @@ export function useTataraWorld(options: UseTataraWorldOptions = {}): UseTataraWo
     postGuildMessage,
     buildWonder,
     contributeWonder,
+    levyUnit,
+    dismissUnit,
+    fetchBattleForecast,
+    runAutoBattle,
+    clearAutoBattleReport,
     startBattle,
     executeBattleAction,
     autoResolveBattle,

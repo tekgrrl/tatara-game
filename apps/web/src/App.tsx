@@ -4,8 +4,9 @@ import { TechTreeView } from './accessible/TechTreeView';
 import { CombatCampaignPanel } from './combat/CombatCampaignPanel';
 import { CommandPalette } from './components/CommandPalette';
 import { CommunityPanel } from './components/CommunityPanel';
+import { EraAdvanceModal } from './components/EraAdvanceModal';
 import { GuildPanel } from './components/GuildPanel';
-import { HudBar } from './components/HudBar';
+import { HudBar, PlayerStatusBar } from './components/HudBar';
 import { TradeMarketPanel } from './components/TradeMarketPanel';
 import { WondersPanel } from './components/WondersPanel';
 import { useTataraWorld } from './hooks/useTataraWorld';
@@ -81,6 +82,9 @@ export function App() {
     return readStoredBool('tatara_reduced_motion', osPrefers);
   });
   const [fontScale, setFontScale] = useState<FontScale>(() => readStoredFontScale());
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() =>
+    readStoredBool('tatara_sound_enabled', true),
+  );
 
   // Persistent polite status announcer (suffix toggles invisible space so repeated messages still announce)
   const [announcement, setAnnouncement] = useState('');
@@ -93,10 +97,11 @@ export function App() {
 
   const worldData = useTataraWorld({
     worldId: 'default',
+    soundEnabled,
     onAnnounce: handleAnnounce,
   });
 
-  // Sync theme, reduced motion, and font scale attributes to <html>
+  // Sync theme, reduced motion, sound, and font scale attributes to <html>
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-theme', highContrast ? 'high-contrast' : 'standard');
@@ -106,10 +111,11 @@ export function App() {
       window.localStorage.setItem('tatara_high_contrast', String(highContrast));
       window.localStorage.setItem('tatara_reduced_motion', String(reducedMotion));
       window.localStorage.setItem('tatara_font_scale', String(fontScale));
+      window.localStorage.setItem('tatara_sound_enabled', String(soundEnabled));
     } catch {
       // ignore storage errors
     }
-  }, [highContrast, reducedMotion, fontScale]);
+  }, [highContrast, reducedMotion, fontScale, soundEnabled]);
 
   const cityViewMode = tabToCityMode(activeTab, preferredCityMode);
   const visitingCity = worldData.visitingCity;
@@ -121,9 +127,9 @@ export function App() {
       setActiveTab(cityModeToTab(mode));
       const label =
         mode === 'visual'
-          ? 'Visual Isometric city view'
+          ? 'City Visual isometric view'
           : mode === 'accessible'
-            ? 'Accessible Semantic city view'
+            ? 'Town Overview spatial grid view'
             : 'Split city view';
       handleAnnounce(`Switched to ${label}.`);
     },
@@ -167,7 +173,7 @@ export function App() {
     void worldData.executeCommand({ type: 'collect_all' });
   }, [handleAnnounce, isVisiting, visitingCity, worldData]);
 
-  // Global keyboard shortcuts: Ctrl+K or '/' command palette, 'C' collect all, 'M' toggle visual/accessible
+  // Global keyboard shortcuts: Ctrl+K or '/' command palette, 'C' collect all, 'M' toggle City Visual / Town Overview
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -203,7 +209,6 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cityViewMode, handleCollectAll, handleSelectCityViewMode, paletteOpen]);
 
-  const readyCount = worldData.observation?.counts.readyToCollect ?? 0;
   const openTradesCount = worldData.trades.filter((t) => t.status === 'open').length;
   const conqueredCount = worldData.campaignSectors.filter((s) => s.conquered).length;
   const totalSectors = worldData.campaignSectors.length;
@@ -229,16 +234,18 @@ export function App() {
         {announcement ? `${announcement}${announceToggle ? '\u200B' : ''}` : ''}
       </div>
 
-      {worldData.observation && (
+      {/* Top Sticky Chrome Stack:
+          Bar 1: Brand & Accessibility/Display Bar
+          Bar 2: Functional Navigation Bar
+          Bar 3: Player Status Bar (immediately above <main> gaming action) */}
+      <header className="app-sticky-header chrome-stack" aria-label="Tatara navigation and player status">
+        {/* Bar 1: Brand & Accessibility/Display Bar */}
         <HudBar
-          observation={worldData.observation}
-          nextRpInSec={worldData.nextRpInSec}
-          cityViewMode={cityViewMode}
           highContrast={highContrast}
           reducedMotion={reducedMotion}
+          soundEnabled={soundEnabled}
           fontScale={fontScale}
           busy={worldData.busy}
-          onChangeCityViewMode={handleSelectCityViewMode}
           onToggleHighContrast={() => {
             setHighContrast((prev) => {
               const next = !prev;
@@ -253,154 +260,150 @@ export function App() {
               return next;
             });
           }}
+          onToggleSound={() => {
+            setSoundEnabled((prev) => {
+              const next = !prev;
+              handleAnnounce(next ? 'Sound effects enabled.' : 'Sound effects muted.');
+              return next;
+            });
+          }}
           onChangeFontScale={(scale) => {
             setFontScale(scale);
             handleAnnounce(`Text size set to ${scale} percent.`);
           }}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
           onDevTick={() => void worldData.devTick(60)}
         />
-      )}
 
-      {worldData.observation && (
-        <nav className="app-nav" aria-label="Primary sections">
-          <div className="tab-list" role="tablist" aria-label="Game views">
-            <button
-              type="button"
-              role="tab"
-              id="tab-city-visual"
-              aria-selected={activeTab === 'city-visual'}
-              aria-controls="panel-main"
-              className="tab-btn"
-              onClick={() => handleSelectTab('city-visual')}
-            >
-              City Visual
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-city-accessible"
-              aria-selected={activeTab === 'city-accessible'}
-              aria-controls="panel-main"
-              className="tab-btn"
-              onClick={() => handleSelectTab('city-accessible')}
-            >
-              City Accessible
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-city-split"
-              aria-selected={activeTab === 'city-split'}
-              aria-controls="panel-main"
-              className="tab-btn"
-              onClick={() => handleSelectTab('city-split')}
-            >
-              Split View
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-tech-tree"
-              aria-selected={activeTab === 'tech-tree'}
-              aria-controls="panel-main"
-              className="tab-btn"
-              onClick={() => handleSelectTab('tech-tree')}
-            >
-              Tech Tree
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-trade-market"
-              aria-selected={activeTab === 'trade-market'}
-              aria-controls="panel-main"
-              className="tab-btn"
-              onClick={() => handleSelectTab('trade-market')}
-            >
-              Trade Market
-              {openTradesCount > 0 && <span className="badge badge-info">{openTradesCount}</span>}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-guilds"
-              aria-selected={activeTab === 'guilds'}
-              aria-controls="panel-main"
-              className="tab-btn"
-              onClick={() => handleSelectTab('guilds')}
-            >
-              Guilds
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-wonders"
-              aria-selected={activeTab === 'wonders'}
-              aria-controls="panel-main"
-              className="tab-btn"
-              onClick={() => handleSelectTab('wonders')}
-            >
-              Wonders
-              {worldData.wonders.length > 0 && (
-                <span className="badge badge-neutral">{worldData.wonders.length}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-campaign"
-              aria-selected={activeTab === 'campaign'}
-              aria-controls="panel-main"
-              className="tab-btn"
-              onClick={() => handleSelectTab('campaign')}
-            >
-              Campaign
-              {worldData.activeBattle && worldData.activeBattle.status === 'active' ? (
-                <span className="badge badge-warning">Battle</span>
-              ) : totalSectors > 0 ? (
-                <span className="badge badge-neutral">
-                  {conqueredCount}/{totalSectors}
-                </span>
-              ) : null}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-community"
-              aria-selected={activeTab === 'community'}
-              aria-controls="panel-main"
-              className="tab-btn"
-              onClick={() => handleSelectTab('community')}
-            >
-              Community
-            </button>
-          </div>
+        {/* Bar 2: Functional Navigation Bar */}
+        {worldData.observation && (
+          <nav className="app-nav" aria-label="Primary sections">
+            <div className="tab-list" role="tablist" aria-label="Game views">
+              <button
+                type="button"
+                role="tab"
+                id="tab-city-visual"
+                aria-selected={activeTab === 'city-visual'}
+                aria-controls="panel-main"
+                className="tab-btn"
+                onClick={() => handleSelectTab('city-visual')}
+              >
+                City Visual
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-city-accessible"
+                aria-selected={activeTab === 'city-accessible'}
+                aria-controls="panel-main"
+                className="tab-btn"
+                onClick={() => handleSelectTab('city-accessible')}
+              >
+                Town Overview
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-city-split"
+                aria-selected={activeTab === 'city-split'}
+                aria-controls="panel-main"
+                className="tab-btn"
+                onClick={() => handleSelectTab('city-split')}
+              >
+                Split View
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-tech-tree"
+                aria-selected={activeTab === 'tech-tree'}
+                aria-controls="panel-main"
+                className="tab-btn"
+                onClick={() => handleSelectTab('tech-tree')}
+              >
+                Tech Tree
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-trade-market"
+                aria-selected={activeTab === 'trade-market'}
+                aria-controls="panel-main"
+                className="tab-btn"
+                onClick={() => handleSelectTab('trade-market')}
+              >
+                Trade Market
+                {openTradesCount > 0 && <span className="badge badge-info">{openTradesCount}</span>}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-guilds"
+                aria-selected={activeTab === 'guilds'}
+                aria-controls="panel-main"
+                className="tab-btn"
+                onClick={() => handleSelectTab('guilds')}
+              >
+                Guilds
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-wonders"
+                aria-selected={activeTab === 'wonders'}
+                aria-controls="panel-main"
+                className="tab-btn"
+                onClick={() => handleSelectTab('wonders')}
+              >
+                Wonders
+                {worldData.wonders.length > 0 && (
+                  <span className="badge badge-neutral">{worldData.wonders.length}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-campaign"
+                aria-selected={activeTab === 'campaign'}
+                aria-controls="panel-main"
+                className="tab-btn"
+                onClick={() => handleSelectTab('campaign')}
+              >
+                Campaign
+                {worldData.activeBattle && worldData.activeBattle.status === 'active' ? (
+                  <span className="badge badge-warning">Battle</span>
+                ) : totalSectors > 0 ? (
+                  <span className="badge badge-neutral">
+                    {conqueredCount}/{totalSectors}
+                  </span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-community"
+                aria-selected={activeTab === 'community'}
+                aria-controls="panel-main"
+                className="tab-btn"
+                onClick={() => handleSelectTab('community')}
+              >
+                Community
+              </button>
+            </div>
+          </nav>
+        )}
 
-          <div className="quick-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={worldData.busy || readyCount === 0 || isVisiting}
-              onClick={handleCollectAll}
-              title={
-                isVisiting
-                  ? 'Return to your city to collect resources'
-                  : 'Collect all finished buildings (Shortcut: C)'
-              }
-            >
-              Collect All {readyCount > 0 ? `(${readyCount})` : ''}
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setPaletteOpen(true)}
-              title="Open Command Palette (Ctrl+K or /)"
-            >
-              Commands <kbd className="kbd">Ctrl+K</kbd>
-            </button>
-          </div>
-        </nav>
-      )}
+        {/* Bar 3: Player Status Bar — directly above <main> gaming action */}
+        {worldData.observation && (
+          <PlayerStatusBar
+            observation={worldData.observation}
+            nextRpInSec={worldData.nextRpInSec}
+            busy={worldData.busy}
+            isVisiting={isVisiting}
+            onCollectAll={handleCollectAll}
+          />
+        )}
+      </header>
 
       <main id="main-content" className="app-main" tabIndex={-1}>
         {worldData.loading && !worldData.observation && (
@@ -619,11 +622,20 @@ export function App() {
 
               {activeTab === 'campaign' && (
                 <CombatCampaignPanel
+                  state={worldData.state}
+                  observation={worldData.observation}
+                  units={worldData.gameData.units ?? []}
                   campaignSectors={worldData.campaignSectors}
                   activeBattle={worldData.activeBattle}
+                  lastAutoBattleReport={worldData.lastAutoBattleReport}
                   busy={worldData.busy}
                   highContrast={highContrast}
                   reducedMotion={reducedMotion}
+                  onLevyUnit={worldData.levyUnit}
+                  onDismissUnit={worldData.dismissUnit}
+                  onFetchForecast={worldData.fetchBattleForecast}
+                  onRunAutoBattle={worldData.runAutoBattle}
+                  onClearAutoBattleReport={worldData.clearAutoBattleReport}
                   onStartBattle={worldData.startBattle}
                   onBattleAction={worldData.executeBattleAction}
                   onAutoResolve={worldData.autoResolveBattle}
@@ -665,7 +677,10 @@ export function App() {
           <kbd className="kbd">Ctrl+K</kbd> or <kbd className="kbd">/</kbd> Command Palette
         </span>
         <span>
-          <kbd className="kbd">M</kbd> Toggle Visual / Accessible Mode
+          <kbd className="kbd">M</kbd> Toggle City Visual / Town Overview
+        </span>
+        <span>
+          <kbd className="kbd">L</kbd> Optical Magnifier Loupe
         </span>
         <span>
           <kbd className="kbd">R</kbd> Rotate Building (in placement mode)
@@ -680,6 +695,15 @@ export function App() {
         onExecuteCommand={worldData.executeCommand}
         onAnnounce={handleAnnounce}
       />
+
+      {worldData.gameData && (
+        <EraAdvanceModal
+          celebration={worldData.eraCelebration}
+          gameData={worldData.gameData}
+          reducedMotion={reducedMotion}
+          onDismiss={worldData.dismissEraCelebration}
+        />
+      )}
     </div>
   );
 }

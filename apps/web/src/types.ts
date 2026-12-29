@@ -1,4 +1,9 @@
 import type {
+  AutoBattleClash,
+  AutoBattleForecast,
+  AutoBattleOutcomeLabel,
+  AutoBattlePhase,
+  AutoBattleReport,
   BattleAction,
   BattleState,
   BattleUnit,
@@ -32,6 +37,11 @@ import type {
 } from '@tatara/contracts';
 
 export type {
+  AutoBattleClash,
+  AutoBattleForecast,
+  AutoBattleOutcomeLabel,
+  AutoBattlePhase,
+  AutoBattleReport,
   BattleAction,
   BattleState,
   BattleUnit,
@@ -90,11 +100,20 @@ export interface TechTreeViewProps {
 }
 
 export interface CombatCampaignPanelProps {
+  state: PlayerState;
+  observation: SemanticObservation;
+  units: UnitDef[];
   campaignSectors: CampaignSectorStatus[];
   activeBattle: BattleState | null;
+  lastAutoBattleReport: AutoBattleReport | null;
   busy: boolean;
   highContrast: boolean;
   reducedMotion: boolean;
+  onLevyUnit: (unitType: UnitType) => Promise<void>;
+  onDismissUnit: (index: number) => Promise<void>;
+  onFetchForecast: (sectorId: string) => Promise<AutoBattleForecast>;
+  onRunAutoBattle: (sectorId: string) => Promise<void>;
+  onClearAutoBattleReport: () => void;
   onStartBattle: (sectorId: string) => Promise<void>;
   onBattleAction: (battleId: string, action: BattleAction) => Promise<void>;
   onAutoResolve: (battleId: string) => Promise<void>;
@@ -139,6 +158,7 @@ export interface LeaderboardEntry {
   score: number;
   unlockedTechsCount: number;
   buildingsCount: number;
+  unlockedPlotsCount?: number;
 }
 
 export interface LeaderboardResponse {
@@ -384,4 +404,17 @@ export interface BattleActionResponse {
   battle: BattleState;
   rewardsGranted: boolean;
   observation: SemanticObservation;
+}
+
+export interface BattleForecastResponse {
+  ok: true;
+  forecast: AutoBattleForecast;
+}
+
+export interface AutoBattleResponse {
+  ok: true;
+  report: AutoBattleReport;
+  state: PlayerState;
+  observation: SemanticObservation;
+  sectors: CampaignSectorStatus[];
 }

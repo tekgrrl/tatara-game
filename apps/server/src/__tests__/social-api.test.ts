@@ -120,7 +120,7 @@ describe('Phase 4 Social Economy REST API & Emulated Community Social Behavior',
       expect(seededOffers.length).toBe(3);
       expect(seededOffers.every((o) => o.status === 'open')).toBe(true);
 
-      // 2. Founder accepts Maren's 5 copper for 5 lumber trade
+      // 2. Founder accepts Maren's 5 copper for 5 lumber trade (+10 score to both buyer and creator!)
       const copperOffer = seededOffers.find((o) => o.offerGood === 'copper')!;
       expect(copperOffer).toBeDefined();
 
@@ -133,9 +133,18 @@ describe('Phase 4 Social Economy REST API & Emulated Community Social Behavior',
       const acceptJson = acceptRes.json();
       expect(acceptJson.offer.status).toBe('accepted');
       expect(acceptJson.offer.acceptedByPlayerId).toBe(founder.playerId);
+      expect(acceptJson.observation.score).toBe(110);
       // Founder started with 10 lumber, 10 stone, 5 copper -> now 5 lumber, 10 stone, 10 copper
       expect(acceptJson.observation.resources.goods.lumber).toBe(5);
       expect(acceptJson.observation.resources.goods.copper).toBe(10);
+
+      // Verify Maren also earned +10 score and leaderboard exposes unlockedPlotsCount
+      const lbAfterTrade = await app.inject({ method: 'GET', url: '/api/worlds/default/leaderboard' });
+      const marenRow = lbAfterTrade
+        .json()
+        .leaderboard.find((p: { playerId: string }) => p.playerId === copperOffer.creatorPlayerId);
+      expect(marenRow.score).toBe(110);
+      expect(marenRow.unlockedPlotsCount).toBe(9);
 
       // Accepting again fails
       const reAccept = await app.inject({
@@ -233,6 +242,31 @@ describe('Phase 4 Social Economy REST API & Emulated Community Social Behavior',
       );
       expect(tradeEvents.length).toBeGreaterThanOrEqual(3);
       expect(tradeEvents.some((e) => Boolean(e.dialogue))).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('gives seeded bots a 15-35m orientation grace window before waking naturally while forceAll still ticks immediately', async () => {
+    const { app } = await buildServer({ dbPath: ':memory:', nowFn: () => T0 });
+    try {
+      // Non-forced tick at T0+1m should process 0 bots during the 15-35m grace window
+      const earlyTick = await app.inject({
+        method: 'POST',
+        url: '/api/worlds/default/tick',
+        payload: { advanceMinutes: 1, forceAll: false },
+      });
+      expect(earlyTick.statusCode).toBe(200);
+      expect(earlyTick.json().report.playersProcessed).toBe(0);
+
+      // Forced Dev Tick still processes all 5 bots immediately
+      const forcedTick = await app.inject({
+        method: 'POST',
+        url: '/api/worlds/default/tick',
+        payload: { advanceMinutes: 60, forceAll: true, maxActionsPerTurn: 3 },
+      });
+      expect(forcedTick.statusCode).toBe(200);
+      expect(forcedTick.json().report.playersProcessed).toBe(5);
     } finally {
       await app.close();
     }

@@ -52,6 +52,9 @@ const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 4.0;
 const ZOOM_STEP = 1.25;
 const DRAG_THRESHOLD_PX = 5;
+const MAGNIFIER_LONG_PRESS_MS = 450;
+const MAGNIFIER_LEVELS = [0, 2, 3, 4] as const;
+type MagnifierLevel = (typeof MAGNIFIER_LEVELS)[number];
 
 type AidAwarePlacedBuilding = PlacedBuilding & {
   motivatedBy?: string | null;
@@ -125,12 +128,12 @@ interface CanvasPalette {
 }
 
 const STANDARD_PALETTE: CanvasPalette = {
-  bgTop: '#EFE6D5',
-  bgBottom: '#DDD0B8',
-  tileEven: '#C8D29B',
-  tileOdd: '#BFC990',
-  tileStroke: 'rgba(84, 96, 56, 0.28)',
-  plotBorder: 'rgba(110, 88, 56, 0.55)',
+  bgTop: '#DDD0B8',
+  bgBottom: '#CBBAA0',
+  tileEven: '#BFC98F',
+  tileOdd: '#B5BF85',
+  tileStroke: 'rgba(72, 82, 46, 0.3)',
+  plotBorder: 'rgba(102, 78, 46, 0.58)',
   cliffLeft: '#8B6D4B',
   cliffRight: '#6E5336',
   cliffStroke: '#523C25',
@@ -247,6 +250,119 @@ function formatDurationShort(sec: number): string {
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function formatCategoryLabel(category: BuildingDef['category']): string {
+  switch (category) {
+    case 'town_hall':
+      return 'Town Hall';
+    case 'road':
+      return 'Road';
+    case 'residential':
+      return 'Residential';
+    case 'production':
+      return 'Production';
+    case 'goods':
+      return 'Goods';
+    case 'cultural':
+      return 'Cultural';
+    case 'decoration':
+      return 'Decoration';
+  }
+}
+
+function drawWallDoorway(
+  ctx: CanvasRenderingContext2D,
+  face: 'S' | 'E',
+  leftPt: IsoPoint,
+  bottomPt: IsoPoint,
+  rightPt: IsoPoint,
+  baseZ: number,
+  doorHalfW: number,
+  doorH: number,
+  fill: string,
+  stroke: string,
+  lineWidth = 0.9,
+): void {
+  if (face === 'S') {
+    // Front-left wall (left -> bottom, slope +2:+1)
+    const cx = (leftPt.x + bottomPt.x) / 2;
+    const cy = (leftPt.y + bottomPt.y) / 2 - baseZ;
+    const dy = doorHalfW * 0.5;
+    drawPolygon(
+      ctx,
+      [
+        { x: cx - doorHalfW, y: cy - dy },
+        { x: cx + doorHalfW, y: cy + dy },
+        { x: cx + doorHalfW, y: cy + dy - doorH },
+        { x: cx - doorHalfW, y: cy - dy - doorH },
+      ],
+      fill,
+      stroke,
+      lineWidth,
+    );
+  } else {
+    // Front-right wall (bottom -> right, slope +2:-1)
+    const cx = (bottomPt.x + rightPt.x) / 2;
+    const cy = (bottomPt.y + rightPt.y) / 2 - baseZ;
+    const dy = doorHalfW * 0.5;
+    drawPolygon(
+      ctx,
+      [
+        { x: cx - doorHalfW, y: cy + dy },
+        { x: cx + doorHalfW, y: cy - dy },
+        { x: cx + doorHalfW, y: cy - dy - doorH },
+        { x: cx - doorHalfW, y: cy + dy - doorH },
+      ],
+      fill,
+      stroke,
+      lineWidth,
+    );
+  }
+}
+
+function drawBackThresholdMat(
+  ctx: CanvasRenderingContext2D,
+  face: 'W' | 'N',
+  topPt: IsoPoint,
+  rightPt: IsoPoint,
+  leftPt: IsoPoint,
+  fill: string,
+  stroke: string,
+): void {
+  if (face === 'W') {
+    // Back-left edge (top -> left)
+    const mx = (topPt.x + leftPt.x) / 2;
+    const my = (topPt.y + leftPt.y) / 2;
+    drawPolygon(
+      ctx,
+      [
+        { x: mx - 5, y: my - 2.5 },
+        { x: mx + 5, y: my - 7.5 },
+        { x: mx + 1, y: my + 2.5 },
+        { x: mx - 9, y: my + 1.5 },
+      ],
+      fill,
+      stroke,
+      1,
+    );
+  } else {
+    // Back-right edge (top -> right)
+    const mx = (topPt.x + rightPt.x) / 2;
+    const my = (topPt.y + rightPt.y) / 2;
+    drawPolygon(
+      ctx,
+      [
+        { x: mx - 5, y: my - 7.5 },
+        { x: mx + 5, y: my - 2.5 },
+        { x: mx + 9, y: my + 1.5 },
+        { x: mx - 1, y: my + 2.5 },
+      ],
+      fill,
+      stroke,
+      1,
+    );
+  }
 }
 
 function drawPolygon(
@@ -641,21 +757,47 @@ function drawProceduralBuilding(
       drawPolygon(ctx, [eLeft, eBottom, apex], shadeHex(accent, 0.14), stroke, lw);
       drawPolygon(ctx, [eBottom, eRight, apex], shadeHex(accent, -0.14), stroke, lw);
 
-      // Doorway on SW wall
-      const dX = (body.left.x + body.bottom.x) / 2;
-      const dY = (body.left.y + body.bottom.y) / 2;
-      drawPolygon(
-        ctx,
-        [
-          { x: dX - 4, y: dY - 2 },
-          { x: dX + 4, y: dY + 2 },
-          { x: dX + 4, y: dY - 7 },
-          { x: dX - 4, y: dY - 11 },
-        ],
-        '#2C1D11',
-        stroke,
-        0.9,
-      );
+      // Align doorway/threshold with building entranceFacing (S/W/N/E)
+      const hutFacing = building.entranceInfo?.facing ?? 'S';
+      if (hutFacing === 'S' || hutFacing === 'E') {
+        drawWallDoorway(
+          ctx,
+          hutFacing,
+          body.left,
+          body.bottom,
+          body.right,
+          0,
+          4,
+          9,
+          '#2C1D11',
+          stroke,
+          0.9,
+        );
+      } else {
+        drawBackThresholdMat(
+          ctx,
+          hutFacing,
+          base.top,
+          base.right,
+          base.left,
+          shadeHex(accent, 0.12),
+          stroke,
+        );
+        // Side window on visible wall so back-facing huts still look detailed
+        drawWallDoorway(
+          ctx,
+          hutFacing === 'W' ? 'S' : 'E',
+          body.left,
+          body.bottom,
+          body.right,
+          wallH * 0.35,
+          3,
+          4.5,
+          highContrast ? '#FFE600' : '#FFE39C',
+          stroke,
+          0.9,
+        );
+      }
       break;
     }
 
@@ -731,21 +873,20 @@ function drawProceduralBuilding(
         drawPolygon(ctx, [rBottom, rRight, ridgeSE], shadeHex(primary, -0.18), stroke, lw);
       }
 
-      // Warm glowing window on SW wall
-      const wX = (body.left.x + body.bottom.x) / 2;
-      const wY = (body.left.y + body.bottom.y) / 2 - stiltH - wallH * 0.45;
-      drawPolygon(
-        ctx,
-        [
-          { x: wX - 4, y: wY - 4 },
-          { x: wX + 3, y: wY },
-          { x: wX + 3, y: wY + 5 },
-          { x: wX - 4, y: wY + 1 },
-        ],
-        highContrast ? '#FFE600' : '#FFE39C',
-        stroke,
-        1,
-      );
+      // Align front door & glowing windows with entranceFacing
+      const houseFacing = building.entranceInfo?.facing ?? 'S';
+      const winColor = highContrast ? '#FFE600' : '#FFE39C';
+      if (houseFacing === 'S') {
+        drawWallDoorway(ctx, 'S', body.left, body.bottom, body.right, stiltH, 4, 10, '#332013', stroke, 1);
+        drawWallDoorway(ctx, 'E', body.left, body.bottom, body.right, stiltH + wallH * 0.38, 3.5, 5, winColor, stroke, 1);
+      } else if (houseFacing === 'E') {
+        drawWallDoorway(ctx, 'E', body.left, body.bottom, body.right, stiltH, 4, 10, '#332013', stroke, 1);
+        drawWallDoorway(ctx, 'S', body.left, body.bottom, body.right, stiltH + wallH * 0.38, 3.5, 5, winColor, stroke, 1);
+      } else {
+        drawBackThresholdMat(ctx, houseFacing, base.top, base.right, base.left, shadeHex(accent, 0.15), stroke);
+        drawWallDoorway(ctx, 'S', body.left, body.bottom, body.right, stiltH + wallH * 0.38, 3.5, 5, winColor, stroke, 1);
+        drawWallDoorway(ctx, 'E', body.left, body.bottom, body.right, stiltH + wallH * 0.38, 3.5, 5, winColor, stroke, 1);
+      }
       break;
     }
 
@@ -816,25 +957,32 @@ function drawProceduralBuilding(
         1,
       );
 
-      // Glowing ember hearth on SE wall (pulses softly when producing)
+      // Glowing ember hearth aligned with entranceFacing (pulses softly when producing)
       const glowPulse =
         isProducing && !reducedMotion ? 0.8 + 0.2 * Math.sin(timeMs * 0.006) : 0.85;
-      const hX = (body.bottom.x + body.right.x) / 2;
-      const hY = (body.bottom.y + body.right.y) / 2 - 4;
+      const kilnFacing = building.entranceInfo?.facing ?? 'E';
+      const emberColor = highContrast ? '#FFE600' : accent;
       ctx.save();
       ctx.globalAlpha = glowPulse;
-      drawPolygon(
-        ctx,
-        [
-          { x: hX - 7, y: hY + 1 },
-          { x: hX + 7, y: hY - 5 },
-          { x: hX + 6, y: hY - 14 },
-          { x: hX - 6, y: hY - 8 },
-        ],
-        highContrast ? '#FFE600' : accent,
-        stroke,
-        1,
-      );
+      if (kilnFacing === 'S' || kilnFacing === 'E') {
+        drawWallDoorway(ctx, kilnFacing, body.left, body.bottom, body.right, 2, 6.5, 10, emberColor, stroke, 1);
+      } else {
+        drawBackThresholdMat(ctx, kilnFacing, base.top, base.right, base.left, emberColor, stroke);
+        // Secondary ember vent window on visible side wall
+        drawWallDoorway(
+          ctx,
+          kilnFacing === 'W' ? 'S' : 'E',
+          body.left,
+          body.bottom,
+          body.right,
+          wallH * 0.28,
+          4.5,
+          5.5,
+          emberColor,
+          stroke,
+          1,
+        );
+      }
       ctx.restore();
 
       // Smoke puffs rising from chimney when active or for Tatara Furnace
@@ -858,7 +1006,9 @@ function drawProceduralBuilding(
     }
 
     case 'workshop': {
-      // Craftsman compound: courtyard foundation + main shed with pitched roof + side awning
+      // Craftsman compound: courtyard foundation + main shed placed opposite entranceFacing,
+      // with open entry yard & welcome porch/doorway aligned directly toward entranceFacing!
+      const wsFacing = building.entranceInfo?.facing ?? 'S';
       drawExtrudedPrism(
         ctx,
         base.top,
@@ -873,10 +1023,44 @@ function drawProceduralBuilding(
         stroke,
         lw,
       );
-      const shedW = Math.max(1, width * 0.65);
-      const shedH = Math.max(1, height * 0.65);
-      const shed = getFootprintDiamond(col + 0.18, row + 0.18, shedW, shedH);
+
+      // Position main shed away from the entrance edge so the open entry yard faces the road
+      const shedW = wsFacing === 'W' || wsFacing === 'E' ? Math.max(1, width * 0.58) : Math.max(1, width * 0.72);
+      const shedH = wsFacing === 'N' || wsFacing === 'S' ? Math.max(1, height * 0.58) : Math.max(1, height * 0.72);
+      let shedCol = col + (width - shedW) / 2;
+      let shedRow = row + (height - shedH) / 2;
+      if (wsFacing === 'S') {
+        shedRow = row + 0.16;
+      } else if (wsFacing === 'N') {
+        shedRow = row + height - shedH - 0.16;
+      } else if (wsFacing === 'W') {
+        shedCol = col + width - shedW - 0.16;
+      } else if (wsFacing === 'E') {
+        shedCol = col + 0.16;
+      }
+
+      const shed = getFootprintDiamond(shedCol, shedRow, shedW, shedH);
       const wallH = elevationPx * 0.56;
+
+      // Entry apron / welcome mat on the entrance side of the courtyard (drawn before/under shed for W/N)
+      const entTile = building.entranceInfo?.entranceTile ?? {
+        col: col + Math.floor(width / 2),
+        row: row + height - 1,
+      };
+      const porch = insetDiamond(entTile.col, entTile.row, 1, 1, 0.2);
+      drawPolygon(
+        ctx,
+        [
+          { x: porch.top.x, y: porch.top.y - 5 },
+          { x: porch.right.x, y: porch.right.y - 5 },
+          { x: porch.bottom.x, y: porch.bottom.y - 5 },
+          { x: porch.left.x, y: porch.left.y - 5 },
+        ],
+        shadeHex(accent, 0.18),
+        stroke,
+        1,
+      );
+
       drawExtrudedPrism(
         ctx,
         shed.top,
@@ -891,6 +1075,12 @@ function drawProceduralBuilding(
         stroke,
         lw,
       );
+
+      // Doorway on the shed wall facing the entrance courtyard (when visible on S or E)
+      if (wsFacing === 'S' || wsFacing === 'E') {
+        drawWallDoorway(ctx, wsFacing, shed.left, shed.bottom, shed.right, 5, 4.5, 10, '#2B1B10', stroke, 1);
+      }
+
       // Pitched shed roof
       const rZ = 5 + wallH;
       const apex = { x: shed.center.x, y: shed.center.y - rZ - elevationPx * 0.38 };
@@ -928,13 +1118,15 @@ function drawProceduralBuilding(
         lw,
       );
 
-      // Yard craft table / lumber stack in front corner
-      const yard = getFootprintDiamond(
-        col + width - 0.9,
-        row + height - 0.9,
-        0.7,
-        0.7,
-      );
+      // Yard craft table / canopy bench positioned cleanly on the entrance side next to the doorway
+      let benchCol = entTile.col + 0.18;
+      let benchRow = entTile.row + 0.18;
+      if (wsFacing === 'W' || wsFacing === 'E') {
+        benchRow = entTile.row > row ? row + 0.2 : row + height - 0.85;
+      } else {
+        benchCol = entTile.col > col ? col + 0.2 : col + width - 0.85;
+      }
+      const yard = getFootprintDiamond(benchCol, benchRow, 0.62, 0.62);
       drawExtrudedPrism(
         ctx,
         yard.top,
@@ -942,7 +1134,7 @@ function drawProceduralBuilding(
         yard.bottom,
         yard.left,
         5,
-        8,
+        7,
         shadeHex(accent, 0.25),
         shadeHex(accent, -0.1),
         shadeHex(accent, -0.25),
@@ -1625,6 +1817,9 @@ export function IsometricCityCanvas({
 }: IsometricCityCanvasProps): React.ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const buildButtonRef = useRef<HTMLButtonElement | null>(null);
+  const magnifierHoldTimerRef = useRef<number | null>(null);
+  const longPressHandledRef = useRef(false);
 
   const [viewport, setViewport] = useState<{ width: number; height: number }>({
     width: 800,
@@ -1642,6 +1837,9 @@ export function IsometricCityCanvas({
   const [hoveredTile, setHoveredTile] = useState<GridPoint | null>(null);
   const [hoveredBuildingId, setHoveredBuildingId] = useState<string | null>(null);
   const [hoveredExpansionPlot, setHoveredExpansionPlot] = useState<PlotCoord | null>(null);
+  const [pointerScreenPos, setPointerScreenPos] = useState<IsoPoint | null>(null);
+  const [magnifierLevel, setMagnifierLevel] = useState<MagnifierLevel>(0);
+  const [magnifierHolding, setMagnifierHolding] = useState(false);
   const [cursorTile, setCursorTile] = useState<GridPoint>({ col: 4, row: 4 });
   const [canvasFocused, setCanvasFocused] = useState(false);
 
@@ -1810,7 +2008,7 @@ export function IsometricCityCanvas({
         76,
         24,
       );
-      setCamera(computeFitCamera(bounds, viewport.width, viewport.height, 44, MIN_ZOOM, MAX_ZOOM, 46));
+      setCamera(computeFitCamera(bounds, viewport.width, viewport.height, 44, MIN_ZOOM, MAX_ZOOM, 12));
     }
   }, [
     state.id,
@@ -1874,10 +2072,10 @@ export function IsometricCityCanvas({
           entrance,
         };
       }
-      if (def.populationRequired > observation.population.available) {
+      if (def.populationRequired > 0 && def.populationRequired > observation.population.available) {
         return {
           ok: false,
-          reason: `Needs ${def.populationRequired} available population (${observation.population.available} free).`,
+          reason: `Needs ${def.populationRequired} free population (${Math.max(0, observation.population.available)} free).`,
           connectedToRoad: false,
           entrance,
         };
@@ -1941,7 +2139,7 @@ export function IsometricCityCanvas({
         76,
         24,
       );
-      const fit = computeFitCamera(bounds, vpWidth, vpHeight, 44, MIN_ZOOM, MAX_ZOOM, 46);
+      const fit = computeFitCamera(bounds, vpWidth, vpHeight, 44, MIN_ZOOM, MAX_ZOOM, 12);
       setCamera(fit);
     },
     [state.city.unlockedPlots, state.city.plotSize, availableExpansionPlots, viewport.width, viewport.height],
@@ -1972,7 +2170,7 @@ export function IsometricCityCanvas({
           76,
           24,
         );
-        setCamera(computeFitCamera(bounds, w, h, 44, MIN_ZOOM, MAX_ZOOM, 46));
+        setCamera(computeFitCamera(bounds, w, h, 44, MIN_ZOOM, MAX_ZOOM, 12));
       } else if (prev) {
         const dx = (w - prev.width) / 2;
         const dy = (h - prev.height) / 2;
@@ -2015,6 +2213,97 @@ export function IsometricCityCanvas({
     },
     [viewport.width, viewport.height],
   );
+
+  const cycleMagnifier = useCallback(() => {
+    const idx = MAGNIFIER_LEVELS.indexOf(magnifierLevel);
+    const next = MAGNIFIER_LEVELS[(idx + 1) % MAGNIFIER_LEVELS.length] ?? 0;
+    setMagnifierLevel(next);
+    onAnnounce(next === 0 ? 'Magnifier off.' : `Magnifier ${next}x enabled.`);
+  }, [magnifierLevel, onAnnounce]);
+
+  const cancelMagnifierHold = useCallback(() => {
+    if (magnifierHoldTimerRef.current !== null) {
+      window.clearTimeout(magnifierHoldTimerRef.current);
+      magnifierHoldTimerRef.current = null;
+    }
+    setMagnifierHolding(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (magnifierHoldTimerRef.current !== null) {
+        window.clearTimeout(magnifierHoldTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleMagnifierPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      longPressHandledRef.current = false;
+      if (magnifierLevel === 0) return;
+      cancelMagnifierHold();
+      setMagnifierHolding(true);
+      magnifierHoldTimerRef.current = window.setTimeout(() => {
+        magnifierHoldTimerRef.current = null;
+        longPressHandledRef.current = true;
+        setMagnifierHolding(false);
+        setMagnifierLevel(0);
+        onAnnounce('Magnifier disabled.');
+      }, MAGNIFIER_LONG_PRESS_MS);
+    },
+    [magnifierLevel, cancelMagnifierHold, onAnnounce],
+  );
+
+  const handleMagnifierClick = useCallback(() => {
+    if (longPressHandledRef.current) {
+      longPressHandledRef.current = false;
+      return;
+    }
+    cycleMagnifier();
+  }, [cycleMagnifier]);
+
+  // Global Escape handler so closing the sprouted Build Menu or placement works regardless of focused element
+  useEffect(() => {
+    if (!buildDrawerOpen && !placingDef) return;
+    const onEscapeKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (buildDrawerOpen) {
+        e.preventDefault();
+        setBuildDrawerOpen(false);
+        onAnnounce('Closed Build Menu.');
+        buildButtonRef.current?.focus();
+      } else if (placingDef) {
+        e.preventDefault();
+        onSelectPlacingBuilding(null);
+        onAnnounce('Cancelled building placement.');
+      }
+    };
+    window.addEventListener('keydown', onEscapeKeyDown);
+    return () => window.removeEventListener('keydown', onEscapeKeyDown);
+  }, [buildDrawerOpen, placingDef, onSelectPlacingBuilding, onAnnounce]);
+
+  // Global 'L' hotkey for optical magnifier loupe (ignored when typing in inputs)
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'l' && e.key !== 'L') return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      cycleMagnifier();
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [cycleMagnifier]);
 
   const rotatePlacement = useCallback(() => {
     if (readOnly || !placingDef) return;
@@ -2356,6 +2645,7 @@ export function IsometricCityCanvas({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const pos = getLocalPointerPos(e);
+    setPointerScreenPos(pos);
 
     if (dragRef.current.active) {
       const dx = e.clientX - dragRef.current.startX;
@@ -2453,6 +2743,7 @@ export function IsometricCityCanvas({
   };
 
   const handlePointerLeave = () => {
+    setPointerScreenPos(null);
     setHoveredTile(null);
     setHoveredBuildingId(null);
     setHoveredExpansionPlot(null);
@@ -2513,21 +2804,6 @@ export function IsometricCityCanvas({
       }
 
       const palette = highContrast ? HIGH_CONTRAST_PALETTE : STANDARD_PALETTE;
-
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      // 1. Background gradient
-      const bgGrad = ctx.createLinearGradient(0, 0, 0, cssH);
-      bgGrad.addColorStop(0, palette.bgTop);
-      bgGrad.addColorStop(1, palette.bgBottom);
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, cssW, cssH);
-
-      // Enter isometric camera world transform
-      ctx.save();
-      ctx.translate(camera.offsetX, camera.offsetY);
-      ctx.scale(camera.zoom, camera.zoom);
-
       const plotSize = state.city.plotSize;
       const unlockedCoords = state.city.unlockedPlots
         .map((key) => {
@@ -2536,348 +2812,464 @@ export function IsometricCityCanvas({
         })
         .sort((a, b) => a.px + a.py - (b.px + b.py) || a.py - b.py || a.px - b.px);
 
-      // 2. Render 3D earth diorama skirt along outer SW & SE edges of unlocked plots
-      const cliffDepth = 16;
-      for (const { px, py } of unlockedCoords) {
-        const d = getFootprintDiamond(px * plotSize, py * plotSize, plotSize, plotSize);
-        if (!unlockedPlotSet.has(encodePlot(px, py + 1))) {
-          drawPolygon(
-            ctx,
-            [
-              d.left,
-              d.bottom,
-              { x: d.bottom.x, y: d.bottom.y + cliffDepth },
-              { x: d.left.x, y: d.left.y + cliffDepth },
-            ],
-            palette.cliffLeft,
-            palette.cliffStroke,
-            highContrast ? 1.8 : 1,
-          );
-        }
-        if (!unlockedPlotSet.has(encodePlot(px + 1, py))) {
-          drawPolygon(
-            ctx,
-            [
-              d.bottom,
-              d.right,
-              { x: d.right.x, y: d.right.y + cliffDepth },
-              { x: d.bottom.x, y: d.bottom.y + cliffDepth },
-            ],
-            palette.cliffRight,
-            palette.cliffStroke,
-            highContrast ? 1.8 : 1,
-          );
-        }
-      }
+      const renderWorldAndOverlays = (activeCam: IsoCamera, isLoupePass: boolean) => {
+        // 1. Background gradient
+        const bgGrad = ctx.createLinearGradient(0, 0, 0, cssH);
+        bgGrad.addColorStop(0, palette.bgTop);
+        bgGrad.addColorStop(1, palette.bgBottom);
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, cssW, cssH);
 
-      // 3. Render unlocked terrain tiles & 4x4 plot borders
-      for (const { px, py } of unlockedCoords) {
-        const baseCol = px * plotSize;
-        const baseRow = py * plotSize;
-        for (let dr = 0; dr < plotSize; dr++) {
-          for (let dc = 0; dc < plotSize; dc++) {
-            const col = baseCol + dc;
-            const row = baseRow + dr;
-            const tileDiamond = getTileDiamond(col, row);
-            const fill = (col + row) % 2 === 0 ? palette.tileEven : palette.tileOdd;
+        // Enter isometric camera world transform
+        ctx.save();
+        ctx.translate(activeCam.offsetX, activeCam.offsetY);
+        ctx.scale(activeCam.zoom, activeCam.zoom);
+
+        // 2. Render 3D earth diorama skirt along outer SW & SE edges of unlocked plots
+        const cliffDepth = 16;
+        for (const { px, py } of unlockedCoords) {
+          const d = getFootprintDiamond(px * plotSize, py * plotSize, plotSize, plotSize);
+          if (!unlockedPlotSet.has(encodePlot(px, py + 1))) {
             drawPolygon(
               ctx,
-              tileDiamond,
-              fill,
-              palette.tileStroke,
-              highContrast ? 1.2 : 0.75,
+              [
+                d.left,
+                d.bottom,
+                { x: d.bottom.x, y: d.bottom.y + cliffDepth },
+                { x: d.left.x, y: d.left.y + cliffDepth },
+              ],
+              palette.cliffLeft,
+              palette.cliffStroke,
+              highContrast ? 1.8 : 1,
+            );
+          }
+          if (!unlockedPlotSet.has(encodePlot(px + 1, py))) {
+            drawPolygon(
+              ctx,
+              [
+                d.bottom,
+                d.right,
+                { x: d.right.x, y: d.right.y + cliffDepth },
+                { x: d.bottom.x, y: d.bottom.y + cliffDepth },
+              ],
+              palette.cliffRight,
+              palette.cliffStroke,
+              highContrast ? 1.8 : 1,
             );
           }
         }
-        const plotDiamond = getFootprintDiamond(baseCol, baseRow, plotSize, plotSize);
-        drawPolygon(
-          ctx,
-          [plotDiamond.top, plotDiamond.right, plotDiamond.bottom, plotDiamond.left],
-          undefined,
-          palette.plotBorder,
-          highContrast ? 2 : 1.15,
-        );
-      }
 
-      // 4. Render subtle locked adjacent expansion plots when expansions are available
-      if (availableExpansionPlots.length > 0) {
-        const pulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(timeMs * 0.004);
-        for (const plot of availableExpansionPlots) {
-          const isHov =
-            hoveredExpansionPlot?.px === plot.px && hoveredExpansionPlot?.py === plot.py;
-          const d = getFootprintDiamond(
-            plot.px * plotSize,
-            plot.py * plotSize,
-            plotSize,
-            plotSize,
-          );
-          ctx.save();
-          ctx.setLineDash([7, 5]);
+        // 3. Render unlocked terrain tiles & 4x4 plot borders
+        for (const { px, py } of unlockedCoords) {
+          const baseCol = px * plotSize;
+          const baseRow = py * plotSize;
+          for (let dr = 0; dr < plotSize; dr++) {
+            for (let dc = 0; dc < plotSize; dc++) {
+              const col = baseCol + dc;
+              const row = baseRow + dr;
+              const tileDiamond = getTileDiamond(col, row);
+              const fill = (col + row) % 2 === 0 ? palette.tileEven : palette.tileOdd;
+              drawPolygon(
+                ctx,
+                tileDiamond,
+                fill,
+                palette.tileStroke,
+                highContrast ? 1.2 : 0.75,
+              );
+            }
+          }
+          const plotDiamond = getFootprintDiamond(baseCol, baseRow, plotSize, plotSize);
           drawPolygon(
             ctx,
-            [d.top, d.right, d.bottom, d.left],
-            isHov ? palette.expansionHoverFill : palette.expansionFill,
-            palette.expansionStroke,
-            highContrast ? 2.6 : 1.8 + pulse * 0.7,
+            [plotDiamond.top, plotDiamond.right, plotDiamond.bottom, plotDiamond.left],
+            undefined,
+            palette.plotBorder,
+            highContrast ? 2 : 1.15,
           );
-          ctx.restore();
-
-          // Expansion label centered in plot
-          ctx.save();
-          ctx.fillStyle = palette.expansionText;
-          ctx.font = `700 ${highContrast ? 13 : 11}px Inter, system-ui, sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(`+ EXPAND (${plot.px},${plot.py})`, d.center.x, d.center.y);
-          ctx.restore();
         }
-      }
 
-      // 5. Render keyboard focus tile cursor (when canvas is focused or placing)
-      if (canvasFocused || placingDef) {
-        const cDiamond = getTileDiamond(cursorTile.col, cursorTile.row);
-        drawPolygon(
-          ctx,
-          cDiamond,
-          highContrast ? 'rgba(255, 230, 0, 0.22)' : 'rgba(166, 61, 31, 0.14)',
-          palette.cursorStroke,
-          highContrast ? 3 : 2.2,
-        );
-      }
+        // 4. Render subtle locked adjacent expansion plots when expansions are available
+        if (availableExpansionPlots.length > 0) {
+          const pulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(timeMs * 0.004);
+          for (const plot of availableExpansionPlots) {
+            const isHov =
+              hoveredExpansionPlot?.px === plot.px && hoveredExpansionPlot?.py === plot.py;
+            const d = getFootprintDiamond(
+              plot.px * plotSize,
+              plot.py * plotSize,
+              plotSize,
+              plotSize,
+            );
+            ctx.save();
+            ctx.setLineDash([7, 5]);
+            drawPolygon(
+              ctx,
+              [d.top, d.right, d.bottom, d.left],
+              isHov ? palette.expansionHoverFill : palette.expansionFill,
+              palette.expansionStroke,
+              highContrast ? 2.6 : 1.8 + pulse * 0.7,
+            );
+            ctx.restore();
 
-      // 6. Render buildings in exact painter's order (roads first, then elevated 2.5D buildings)
-      for (const b of sortedBuildings) {
-        if (b.def.category === 'road') {
-          drawRoadTile(ctx, b, roadAndHallTiles, highContrast, palette);
-        } else {
-          drawProceduralBuilding(
+            ctx.save();
+            ctx.fillStyle = palette.expansionText;
+            ctx.font = `700 ${highContrast ? 13 : 11}px Inter, system-ui, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`+ EXPAND (${plot.px},${plot.py})`, d.center.x, d.center.y);
+            ctx.restore();
+          }
+        }
+
+        // 5. Render keyboard focus tile cursor (when canvas is focused or placing)
+        if (canvasFocused || placingDef) {
+          const cDiamond = getTileDiamond(cursorTile.col, cursorTile.row);
+          drawPolygon(
             ctx,
-            b,
-            palette,
-            highContrast,
-            reducedMotion,
-            timeMs,
-            b.instanceId === selectedBuildingId,
-            b.instanceId === hoveredBuildingId,
+            cDiamond,
+            highContrast ? 'rgba(255, 230, 0, 0.22)' : 'rgba(166, 61, 31, 0.14)',
+            palette.cursorStroke,
+            highContrast ? 3 : 2.2,
           );
         }
-      }
 
-      // 6b. Render crisp Entrance-to-Road doorway arrows on placed buildings that require a road
-      for (const b of sortedBuildings) {
-        if (!b.entranceInfo) continue;
-        const isConnected = b.summary ? b.summary.connected : true;
-        const isEmphasized =
-          b.instanceId === selectedBuildingId || b.instanceId === hoveredBuildingId || !isConnected;
-        drawEntranceMarker(
-          ctx,
-          b.entranceInfo,
-          isConnected,
-          highContrast,
-          palette,
-          isEmphasized,
-          false,
-        );
-      }
-
-      // 7. Render Build Placement Ghost Preview (rotated footprint + non-color-only hatching + entrance arrow!)
-      if (placingDef) {
-        const targetTile = hoveredTile ?? cursorTile;
-        const check = evaluatePlacement(placingDef, targetTile.col, targetTile.row, placingRotation);
-        const rotFp = getRotatedFootprint(placingDef.footprint, placingRotation);
-        const fp = getFootprintDiamond(
-          targetTile.col,
-          targetTile.row,
-          rotFp.width,
-          rotFp.height,
-        );
-        const isWarning = check.ok && placingDef.requiresRoad && !check.connectedToRoad;
-        const fill = !check.ok
-          ? palette.invalidFill
-          : isWarning
-            ? palette.warnFill
-            : palette.validFill;
-        const hatch = !check.ok
-          ? palette.invalidHatch
-          : isWarning
-            ? palette.warnHatch
-            : palette.validHatch;
-        const stroke = !check.ok
-          ? palette.invalidStroke
-          : isWarning
-            ? palette.warnStroke
-            : palette.validStroke;
-
-        drawHatchedDiamond(
-          ctx,
-          [fp.top, fp.right, fp.bottom, fp.left],
-          fill,
-          hatch,
-          stroke,
-          !check.ok,
-          highContrast ? 3.2 : 2.4,
-        );
-
-        // Semi-transparent 2.5D ghost volume above valid spot
-        if (check.ok && placingDef.category !== 'road') {
-          const ghostH = Math.max(12, placingDef.visualHint.heightTiles * DEFAULT_ELEVATION_UNIT);
-          ctx.save();
-          ctx.globalAlpha = 0.5;
-          drawExtrudedPrism(
-            ctx,
-            fp.top,
-            fp.right,
-            fp.bottom,
-            fp.left,
-            0,
-            ghostH,
-            shadeHex(placingDef.visualHint.primaryColor, 0.25),
-            shadeHex(placingDef.visualHint.primaryColor, 0),
-            shadeHex(placingDef.visualHint.primaryColor, -0.2),
-            stroke,
-            1.6,
-          );
-          ctx.restore();
+        // 6. Render buildings in exact painter's order (roads first, then elevated 2.5D buildings)
+        for (const b of sortedBuildings) {
+          if (b.def.category === 'road') {
+            drawRoadTile(ctx, b, roadAndHallTiles, highContrast, palette);
+          } else {
+            drawProceduralBuilding(
+              ctx,
+              b,
+              palette,
+              highContrast,
+              reducedMotion,
+              timeMs,
+              b.instanceId === selectedBuildingId,
+              b.instanceId === hoveredBuildingId,
+            );
+          }
         }
 
-        // Bold Entrance Marker Arrow on the placement preview!
-        if (check.entrance) {
+        // 6b. Render crisp Entrance-to-Road doorway arrows on placed buildings that require a road
+        for (const b of sortedBuildings) {
+          if (!b.entranceInfo) continue;
+          const isConnected = b.summary ? b.summary.connected : true;
+          const isEmphasized =
+            isLoupePass ||
+            b.instanceId === selectedBuildingId ||
+            b.instanceId === hoveredBuildingId ||
+            !isConnected;
           drawEntranceMarker(
             ctx,
-            check.entrance,
-            check.ok && check.connectedToRoad,
+            b.entranceInfo,
+            isConnected,
             highContrast,
             palette,
-            true,
-            check.ok && !check.connectedToRoad,
+            isEmphasized,
+            false,
           );
         }
-      }
 
-      ctx.restore(); // Exit camera transform -> now in crisp CSS screen space!
+        // 7. Render Build Placement Ghost Preview (rotated footprint + non-color-only hatching + entrance arrow!)
+        if (placingDef) {
+          const targetTile = hoveredTile ?? cursorTile;
+          const check = evaluatePlacement(placingDef, targetTile.col, targetTile.row, placingRotation);
+          const rotFp = getRotatedFootprint(placingDef.footprint, placingRotation);
+          const fp = getFootprintDiamond(
+            targetTile.col,
+            targetTile.row,
+            rotFp.width,
+            rotFp.height,
+          );
+          const isWarning = check.ok && placingDef.requiresRoad && !check.connectedToRoad;
+          const fill = !check.ok
+            ? palette.invalidFill
+            : isWarning
+              ? palette.warnFill
+              : palette.validFill;
+          const hatch = !check.ok
+            ? palette.invalidHatch
+            : isWarning
+              ? palette.warnHatch
+              : palette.validHatch;
+          const stroke = !check.ok
+            ? palette.invalidStroke
+            : isWarning
+              ? palette.warnStroke
+              : palette.validStroke;
 
-      // 8. Screen-space crisp building labels (in high-contrast or hovered/selected) & status badges
-      for (let i = 0; i < sortedBuildings.length; i++) {
-        const b = sortedBuildings[i]!;
-        if (b.def.category === 'road') continue;
-
-        const fp = getFootprintDiamond(b.col, b.row, b.width, b.height);
-        const anchorWorld: IsoPoint = {
-          x: fp.center.x,
-          y: fp.top.y - b.elevationPx - 6,
-        };
-        const anchorScreen = worldToScreen(anchorWorld, camera);
-
-        // Draw floating status badge above building
-        const drewPrimaryBadge = drawStatusBadge(
-          ctx,
-          anchorScreen,
-          b,
-          highContrast,
-          reducedMotion,
-          timeMs,
-          i * 0.9,
-        );
-
-        // Draw crisp Motivated (★ 2x) or Polished (✦ 2x) badge (stacked cleanly if a primary badge is present)
-        const aidType = b.isMotivated ? 'motivated' : b.isPolished ? 'polished' : null;
-        if (aidType) {
-          const aidAnchor: IsoPoint = drewPrimaryBadge
-            ? { x: anchorScreen.x, y: anchorScreen.y - (highContrast ? 31 : 26) }
-            : anchorScreen;
-          drawAidBadge(
+          drawHatchedDiamond(
             ctx,
-            aidAnchor,
-            aidType,
+            [fp.top, fp.right, fp.bottom, fp.left],
+            fill,
+            hatch,
+            stroke,
+            !check.ok,
+            highContrast ? 3.2 : 2.4,
+          );
+
+          if (check.ok && placingDef.category !== 'road') {
+            const ghostH = Math.max(12, placingDef.visualHint.heightTiles * DEFAULT_ELEVATION_UNIT);
+            ctx.save();
+            ctx.globalAlpha = 0.5;
+            drawExtrudedPrism(
+              ctx,
+              fp.top,
+              fp.right,
+              fp.bottom,
+              fp.left,
+              0,
+              ghostH,
+              shadeHex(placingDef.visualHint.primaryColor, 0.25),
+              shadeHex(placingDef.visualHint.primaryColor, 0),
+              shadeHex(placingDef.visualHint.primaryColor, -0.2),
+              stroke,
+              1.6,
+            );
+            ctx.restore();
+          }
+
+          if (check.entrance) {
+            drawEntranceMarker(
+              ctx,
+              check.entrance,
+              check.ok && check.connectedToRoad,
+              highContrast,
+              palette,
+              true,
+              check.ok && !check.connectedToRoad,
+            );
+          }
+        }
+
+        ctx.restore(); // Exit camera transform -> now in crisp CSS screen space!
+
+        // 8. Screen-space crisp building labels & status badges
+        for (let i = 0; i < sortedBuildings.length; i++) {
+          const b = sortedBuildings[i]!;
+          if (b.def.category === 'road') continue;
+
+          const fp = getFootprintDiamond(b.col, b.row, b.width, b.height);
+          const anchorWorld: IsoPoint = {
+            x: fp.center.x,
+            y: fp.top.y - b.elevationPx - 6,
+          };
+          const anchorScreen = worldToScreen(anchorWorld, activeCam);
+
+          const drewPrimaryBadge = drawStatusBadge(
+            ctx,
+            anchorScreen,
+            b,
             highContrast,
             reducedMotion,
             timeMs,
-            i * 0.9 + 0.4,
-            !drewPrimaryBadge,
+            i * 0.9,
           );
+
+          const aidType = b.isMotivated ? 'motivated' : b.isPolished ? 'polished' : null;
+          if (aidType) {
+            const aidAnchor: IsoPoint = drewPrimaryBadge
+              ? { x: anchorScreen.x, y: anchorScreen.y - (highContrast ? 31 : 26) }
+              : anchorScreen;
+            drawAidBadge(
+              ctx,
+              aidAnchor,
+              aidType,
+              highContrast,
+              reducedMotion,
+              timeMs,
+              i * 0.9 + 0.4,
+              !drewPrimaryBadge,
+            );
+          }
+
+          // Inside the optical magnifier, always show crisp building labels for effortless reading!
+          const showLabel =
+            isLoupePass ||
+            b.instanceId === hoveredBuildingId ||
+            b.instanceId === selectedBuildingId ||
+            (highContrast && activeCam.zoom >= 0.85);
+
+          if (showLabel) {
+            const baseScreen = worldToScreen({ x: fp.center.x, y: fp.bottom.y + 4 }, activeCam);
+            ctx.save();
+            const fontSize = highContrast || isLoupePass ? 12 : 11;
+            ctx.font = `600 ${fontSize}px Inter, system-ui, sans-serif`;
+            const text = b.def.name;
+            const tw = ctx.measureText(text).width;
+            const lw = tw + 12;
+            const lh = highContrast || isLoupePass ? 22 : 19;
+            const lx = Math.round(baseScreen.x - lw / 2);
+            const ly = Math.round(baseScreen.y - lh / 2);
+
+            ctx.fillStyle = palette.labelBg;
+            ctx.strokeStyle = palette.labelBorder;
+            ctx.lineWidth = highContrast ? 2 : 1;
+            ctx.beginPath();
+            ctx.roundRect(lx, ly, lw, lh, 5);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = palette.labelText;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(text, Math.round(baseScreen.x), Math.round(baseScreen.y + 0.5));
+            ctx.restore();
+          }
         }
 
-        // Draw crisp building name tag when hovered, selected, or in high-contrast zoom >= 90%
-        const showLabel =
-          b.instanceId === hoveredBuildingId ||
-          b.instanceId === selectedBuildingId ||
-          (highContrast && camera.zoom >= 0.85);
+        // 9. Screen-space placement tooltip near cursor (main pass only)
+        if (!isLoupePass && placingDef) {
+          const targetTile = hoveredTile ?? cursorTile;
+          const check = evaluatePlacement(placingDef, targetTile.col, targetTile.row, placingRotation);
+          const worldAnchor = gridToIso(targetTile.col, targetTile.row);
+          const scr = worldToScreen(worldAnchor, activeCam);
+          const isWarn = check.ok && placingDef.requiresRoad && !check.connectedToRoad;
+          const tag = !check.ok
+            ? `✕ ${check.reason}`
+            : isWarn
+              ? `⚠ ${placingDef.name} (${targetTile.col},${targetTile.row}) · ${check.reason}`
+              : `✓ ${placingDef.name} (${targetTile.col},${targetTile.row}) · ${check.reason}`;
 
-        if (showLabel) {
-          const baseScreen = worldToScreen({ x: fp.center.x, y: fp.bottom.y + 4 }, camera);
           ctx.save();
-          const fontSize = highContrast ? 12 : 11;
-          ctx.font = `600 ${fontSize}px Inter, system-ui, sans-serif`;
-          const text = b.def.name;
-          const tw = ctx.measureText(text).width;
-          const lw = tw + 12;
-          const lh = highContrast ? 22 : 19;
-          const lx = Math.round(baseScreen.x - lw / 2);
-          const ly = Math.round(baseScreen.y - lh / 2);
+          ctx.font = `700 ${highContrast ? 13 : 12}px Inter, system-ui, sans-serif`;
+          const tw = ctx.measureText(tag).width;
+          const bw = tw + 16;
+          const bh = 26;
+          const bx = Math.max(8, Math.min(cssW - bw - 8, Math.round(scr.x - bw / 2)));
+          const by = Math.max(54, Math.min(cssH - bh - 8, Math.round(scr.y - 36)));
 
-          ctx.fillStyle = palette.labelBg;
-          ctx.strokeStyle = palette.labelBorder;
-          ctx.lineWidth = highContrast ? 2 : 1;
+          ctx.fillStyle = !check.ok
+            ? highContrast
+              ? '#3D001A'
+              : '#6E1414'
+            : isWarn
+              ? highContrast
+                ? '#332600'
+                : '#78350F'
+              : highContrast
+                ? '#002B2E'
+                : '#123D24';
+          ctx.strokeStyle = !check.ok
+            ? palette.invalidStroke
+            : isWarn
+              ? palette.warnStroke
+              : palette.validStroke;
+          ctx.lineWidth = highContrast ? 2.5 : 1.5;
           ctx.beginPath();
-          ctx.roundRect(lx, ly, lw, lh, 5);
+          ctx.roundRect(bx, by, bw, bh, 6);
           ctx.fill();
           ctx.stroke();
 
-          ctx.fillStyle = palette.labelText;
-          ctx.textAlign = 'center';
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText(text, Math.round(baseScreen.x), Math.round(baseScreen.y + 0.5));
+          ctx.fillText(tag, bx + 8, by + bh / 2);
           ctx.restore();
         }
-      }
+      };
 
-      // 9. Screen-space placement tooltip near cursor
-      if (placingDef) {
-        const targetTile = hoveredTile ?? cursorTile;
-        const check = evaluatePlacement(placingDef, targetTile.col, targetTile.row, placingRotation);
-        const worldAnchor = gridToIso(targetTile.col, targetTile.row);
-        const scr = worldToScreen(worldAnchor, camera);
-        const isWarn = check.ok && placingDef.requiresRoad && !check.connectedToRoad;
-        const tag = !check.ok
-          ? `✕ ${check.reason}`
-          : isWarn
-            ? `⚠ ${placingDef.name} (${targetTile.col},${targetTile.row}) · ${check.reason}`
-            : `✓ ${placingDef.name} (${targetTile.col},${targetTile.row}) · ${check.reason}`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      renderWorldAndOverlays(camera, false);
 
+      // 10. Interactive Optical Magnifier Loupe (true high-DPI vector re-render inside clipped lens!)
+      if (magnifierLevel > 0) {
+        const focusScreen =
+          pointerScreenPos ??
+          worldToScreen(gridToIso(cursorTile.col + 0.5, cursorTile.row + 0.5), camera);
+        const focusWorld = screenToWorld(focusScreen, camera);
+        const radius = Math.min(126, Math.max(84, Math.floor(Math.min(cssW, cssH) * 0.24)));
+        const lensX = Math.max(radius + 14, Math.min(cssW - radius - 14, focusScreen.x));
+        const lensY = Math.max(radius + 14, Math.min(cssH - radius - 42, focusScreen.y));
+        const loupeZoom = camera.zoom * magnifierLevel;
+        const loupeCam: IsoCamera = {
+          zoom: loupeZoom,
+          offsetX: lensX - focusWorld.x * loupeZoom,
+          offsetY: lensY - focusWorld.y * loupeZoom,
+        };
+
+        // Soft drop shadow behind the loupe
         ctx.save();
-        ctx.font = `700 ${highContrast ? 13 : 12}px Inter, system-ui, sans-serif`;
-        const tw = ctx.measureText(tag).width;
-        const bw = tw + 16;
-        const bh = 26;
-        const bx = Math.max(8, Math.min(cssW - bw - 8, Math.round(scr.x - bw / 2)));
-        const by = Math.max(54, Math.min(cssH - bh - 8, Math.round(scr.y - 36)));
-
-        ctx.fillStyle = !check.ok
-          ? highContrast
-            ? '#3D001A'
-            : '#6E1414'
-          : isWarn
-            ? highContrast
-              ? '#332600'
-              : '#78350F'
-            : highContrast
-              ? '#002B2E'
-              : '#123D24';
-        ctx.strokeStyle = !check.ok
-          ? palette.invalidStroke
-          : isWarn
-            ? palette.warnStroke
-            : palette.validStroke;
-        ctx.lineWidth = highContrast ? 2.5 : 1.5;
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
+        ctx.shadowBlur = 18;
+        ctx.shadowOffsetY = 6;
         ctx.beginPath();
-        ctx.roundRect(bx, by, bw, bh, 6);
+        ctx.arc(lensX, lensY, radius, 0, Math.PI * 2);
+        ctx.fillStyle = palette.bgBottom;
+        ctx.fill();
+        ctx.restore();
+
+        // Clipped true vector re-render at magnified zoom
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(lensX, lensY, radius, 0, Math.PI * 2);
+        ctx.clip();
+        renderWorldAndOverlays(loupeCam, true);
+
+        // Subtle center reticle (open center so target stays unobstructed)
+        ctx.strokeStyle = highContrast ? 'rgba(255, 230, 0, 0.78)' : 'rgba(29, 34, 40, 0.52)';
+        ctx.lineWidth = highContrast ? 1.8 : 1.25;
+        ctx.beginPath();
+        ctx.moveTo(lensX - 18, lensY);
+        ctx.lineTo(lensX - 7, lensY);
+        ctx.moveTo(lensX + 7, lensY);
+        ctx.lineTo(lensX + 18, lensY);
+        ctx.moveTo(lensX, lensY - 18);
+        ctx.lineTo(lensX, lensY - 7);
+        ctx.moveTo(lensX, lensY + 7);
+        ctx.lineTo(lensX, lensY + 18);
+        ctx.stroke();
+        ctx.restore();
+
+        // Crisp high-contrast double rim
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(lensX, lensY, radius + 1.5, 0, Math.PI * 2);
+        ctx.strokeStyle = highContrast ? '#000000' : '#2E2620';
+        ctx.lineWidth = highContrast ? 5 : 4.5;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(lensX, lensY, radius, 0, Math.PI * 2);
+        ctx.strokeStyle = highContrast ? '#FFE600' : '#E6C27A';
+        ctx.lineWidth = highContrast ? 3 : 2.5;
+        ctx.stroke();
+
+        // Magnification readout badge on bottom rim with drawn vector lens glyph
+        const badgeText = `${magnifierLevel}×`;
+        ctx.font = '700 12px Inter, system-ui, sans-serif';
+        const tw = ctx.measureText(badgeText).width;
+        const bw = tw + 26;
+        const bh = 22;
+        const bx = Math.round(lensX - bw / 2);
+        const by = Math.round(lensY + radius - bh / 2);
+
+        ctx.fillStyle = highContrast ? '#000000' : '#1D2228';
+        ctx.strokeStyle = highContrast ? '#FFE600' : '#E6C27A';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, bh / 2);
         ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = '#FFFFFF';
+        // Tiny vector magnifier icon
+        const iconCx = bx + 11;
+        const iconCy = by + bh / 2 - 1;
+        ctx.strokeStyle = highContrast ? '#FFE600' : '#F8F5EE';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(iconCx, iconCy, 3.8, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(iconCx + 2.8, iconCy + 2.8);
+        ctx.lineTo(iconCx + 5.6, iconCy + 5.6);
+        ctx.stroke();
+
+        ctx.fillStyle = highContrast ? '#FFE600' : '#FFFFFF';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(tag, bx + 8, by + bh / 2);
+        ctx.fillText(badgeText, bx + 20, by + bh / 2 + 0.5);
         ctx.restore();
       }
     },
@@ -2902,6 +3294,8 @@ export function IsometricCityCanvas({
       hoveredBuildingId,
       hoveredTile,
       evaluatePlacement,
+      magnifierLevel,
+      pointerScreenPos,
     ],
   );
 
@@ -2925,6 +3319,60 @@ export function IsometricCityCanvas({
     [selectedBuildingId, sortedBuildings],
   );
 
+  // Hovered building data for rich floating Hover Card (disabled in placement mode or when identical to open inspector)
+  const hoveredBuilding = useMemo(() => {
+    if (placingDef || !hoveredBuildingId || hoveredBuildingId === selectedBuildingId) {
+      return null;
+    }
+    return sortedBuildings.find((b) => b.instanceId === hoveredBuildingId) ?? null;
+  }, [placingDef, hoveredBuildingId, selectedBuildingId, sortedBuildings]);
+
+  const hoveredActiveProduction = useMemo(() => {
+    if (!hoveredBuilding?.placed.activeProduction || !hoveredBuilding.def.productionOptions) {
+      return null;
+    }
+    const optId = hoveredBuilding.placed.activeProduction.optionId;
+    return hoveredBuilding.def.productionOptions.find((o) => o.id === optId) ?? null;
+  }, [hoveredBuilding]);
+
+  const hoverCardPosition = useMemo<React.CSSProperties | null>(() => {
+    if (!hoveredBuilding) return null;
+    const cardW = Math.min(320, Math.max(240, viewport.width - 24));
+    const cardEstH = 260;
+
+    // When optical magnifier is active, dock hover card cleanly in the opposite top corner so it never overlaps the lens
+    if (magnifierLevel > 0) {
+      const ptrX = pointerScreenPos?.x ?? viewport.width / 2;
+      if (ptrX > viewport.width / 2) {
+        return { left: 12, top: 12 };
+      }
+      return { right: 12, top: 12 };
+    }
+
+    const fp = getFootprintDiamond(
+      hoveredBuilding.col,
+      hoveredBuilding.row,
+      hoveredBuilding.width,
+      hoveredBuilding.height,
+    );
+    const screenAnchor = worldToScreen(
+      { x: fp.right.x + 14, y: fp.top.y - hoveredBuilding.elevationPx * 0.4 },
+      camera,
+    );
+    const leftScreen = worldToScreen(
+      { x: fp.left.x - 14, y: fp.top.y - hoveredBuilding.elevationPx * 0.4 },
+      camera,
+    );
+
+    let left = screenAnchor.x + 10;
+    if (left + cardW > viewport.width - 12) {
+      left = leftScreen.x - cardW - 10;
+    }
+    left = Math.max(12, Math.min(viewport.width - cardW - 12, Math.round(left)));
+    const top = Math.max(12, Math.min(viewport.height - cardEstH - 42, Math.round(screenAnchor.y)));
+    return { left, top };
+  }, [hoveredBuilding, viewport.width, viewport.height, magnifierLevel, pointerScreenPos, camera]);
+
   const activeProductionOption = useMemo(() => {
     if (!selectedBuilding?.placed.activeProduction || !selectedBuilding.def.productionOptions) {
       return null;
@@ -2932,6 +3380,27 @@ export function IsometricCityCanvas({
     const optId = selectedBuilding.placed.activeProduction.optionId;
     return selectedBuilding.def.productionOptions.find((o) => o.id === optId) ?? null;
   }, [selectedBuilding]);
+
+  const staffingMultiplier = observation.population.staffingMultiplier ?? 1;
+  const isWorkshopsUnderstaffed = staffingMultiplier < 1;
+  const staffingPct = Math.round(staffingMultiplier * 100);
+  const draftedCount = Math.max(0, -observation.population.available);
+  const happinessMultiplier = observation.happiness.productivityMultiplier;
+  const happinessPct = Math.round(happinessMultiplier * 100);
+
+  const computeEffectiveSupplies = (baseSupplies: number, isMotivated: boolean): number =>
+    Math.round(baseSupplies * happinessMultiplier * staffingMultiplier * (isMotivated ? 2 : 1));
+
+  const formatUnderstaffedActiveText = (
+    optionName: string,
+    baseSupplies: number,
+    isMotivated: boolean,
+  ): string => {
+    const effective = computeEffectiveSupplies(baseSupplies, isMotivated);
+    const happinessNote = happinessPct !== 100 ? `, ${happinessPct}% happiness` : '';
+    const motivatedNote = isMotivated ? ', 2× motivated' : '';
+    return `Active: ${optionName} → ${effective} supplies (base ${baseSupplies}, ${staffingPct}% staffing${happinessNote}${motivatedNote})`;
+  };
 
   const zoomPercent = Math.round(camera.zoom * 100);
 
@@ -2983,6 +3452,21 @@ export function IsometricCityCanvas({
           >
             Center City
           </button>
+          <button
+            type="button"
+            className={`iso-btn ${magnifierLevel > 0 ? 'iso-btn--active' : ''} ${
+              magnifierHolding ? 'iso-btn--holding' : ''
+            }`}
+            aria-pressed={magnifierLevel > 0}
+            onPointerDown={handleMagnifierPointerDown}
+            onPointerUp={cancelMagnifierHold}
+            onPointerLeave={cancelMagnifierHold}
+            onPointerCancel={cancelMagnifierHold}
+            onClick={handleMagnifierClick}
+            title="Click to cycle 2×/3×/4× · Hold to turn off (L)"
+          >
+            🔍 {magnifierLevel > 0 ? `Magnifier ${magnifierLevel}×` : 'Magnifier'}
+          </button>
         </div>
 
         <div className="iso-toolbar-group">
@@ -3014,26 +3498,6 @@ export function IsometricCityCanvas({
                   {state.city.availableExpansions > 1 ? 's' : ''} Ready — Click highlighted plot
                 </span>
               )}
-
-              <button
-                type="button"
-                className={`iso-btn ${buildDrawerOpen || placingDef ? 'iso-btn--active' : ''}`}
-                aria-expanded={buildDrawerOpen}
-                onClick={() => {
-                  if (placingDef && !buildDrawerOpen) {
-                    onSelectPlacingBuilding(null);
-                    onAnnounce('Exited build placement mode.');
-                  } else {
-                    setBuildDrawerOpen((prev) => !prev);
-                  }
-                }}
-              >
-                {placingDef
-                  ? `Cancel ${placingDef.name}`
-                  : buildDrawerOpen
-                    ? 'Close Build Menu'
-                    : 'Build'}
-              </button>
             </>
           )}
         </div>
@@ -3126,82 +3590,152 @@ export function IsometricCityCanvas({
           onPointerLeave={handlePointerLeave}
         />
 
-        {/* Quick Build Drawer (Overlay Left) */}
-        {!readOnly && buildDrawerOpen && (
-          <aside className="iso-drawer" aria-label="Quick Build Menu">
-            <div className="iso-drawer-header">
-              <h3>Build in {state.city.name}</h3>
-              <button
-                type="button"
-                className="iso-icon-close"
-                aria-label="Close build menu"
-                onClick={() => setBuildDrawerOpen(false)}
-              >
-                ×
-              </button>
+        {/* Rich Building Hover Tooltip Card (pointer-events: none — matches Building Inspector details!) */}
+        {hoveredBuilding && hoverCardPosition && (
+          <div
+            className="iso-hover-card"
+            style={hoverCardPosition}
+            role="tooltip"
+            aria-label={`${hoveredBuilding.def.name} preview`}
+          >
+            <div className="iso-hover-card-header">
+              <div>
+                <h4 className="iso-hover-card-title">{hoveredBuilding.def.name}</h4>
+                <p className="iso-hover-card-meta">
+                  {eraNameMap.get(hoveredBuilding.def.era) ?? hoveredBuilding.def.era} ·{' '}
+                  {hoveredBuilding.width}×{hoveredBuilding.height} at ({hoveredBuilding.col},{' '}
+                  {hoveredBuilding.row})
+                </p>
+              </div>
+              <span className="iso-hover-category">
+                {formatCategoryLabel(hoveredBuilding.def.category)}
+              </span>
             </div>
-            <p className="iso-drawer-subtitle">
-              Select a building to preview its isometric footprint on the map.
-            </p>
-            <ul className="iso-build-list">
-              {unlockedBuildables.map((def) => {
-                const affordable = canAfford(state.inventory, def.buildCost);
-                const enoughPop = def.populationRequired <= observation.population.available;
-                const canStart = affordable && enoughPop;
-                const isSelectedDef = placingBuildingDefId === def.id;
 
-                return (
-                  <li key={def.id} className="iso-build-item">
-                    <div className="iso-build-item-top">
-                      <span
-                        className="iso-color-swatch"
-                        style={{
-                          backgroundColor: def.visualHint.primaryColor,
-                          borderColor: def.visualHint.accentColor,
-                        }}
-                        aria-hidden="true"
-                      />
-                      <div className="iso-build-item-info">
-                        <strong>{def.name}</strong>
-                        <span className="iso-build-meta">
-                          {def.footprint.width}×{def.footprint.height} ·{' '}
-                          {formatResourceBundle(def.buildCost)}
-                          {def.populationRequired > 0 ? ` · ${def.populationRequired} pop` : ''}
-                        </span>
-                      </div>
-                    </div>
-                    <p className="iso-build-summary">{def.accessibleSummary}</p>
-                    <div className="iso-build-item-actions">
-                      <button
-                        type="button"
-                        className={`iso-btn ${isSelectedDef ? 'iso-btn--active' : 'iso-btn--primary'}`}
-                        disabled={!canStart || busy}
-                        onClick={() => {
-                          if (isSelectedDef) {
-                            onSelectPlacingBuilding(null);
-                            onAnnounce(`Cancelled placing ${def.name}.`);
-                          } else {
-                            onSelectPlacingBuilding(def.id);
-                            setBuildDrawerOpen(false);
-                            setSelectedBuildingId(null);
-                            onAnnounce(
-                              `Placement mode active for ${def.name}. Click a valid green tile on the map or press Enter.`,
-                            );
-                          }
-                        }}
-                      >
-                        {isSelectedDef ? 'Placing…' : 'Place on Map'}
-                      </button>
-                      {!affordable && <span className="iso-build-warn">Need resources</span>}
-                      {affordable && !enoughPop && (
-                        <span className="iso-build-warn">Need {def.populationRequired} pop</span>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          </aside>
+            <div className="iso-inspector-badges">
+              <span
+                className={`iso-pill iso-pill--${hoveredBuilding.summary?.status ?? 'passive'}`}
+              >
+                Status: {(hoveredBuilding.summary?.status ?? 'passive').toUpperCase()}
+                {hoveredBuilding.summary?.readyInSec
+                  ? ` (${formatDurationShort(hoveredBuilding.summary.readyInSec)})`
+                  : ''}
+              </span>
+              <span
+                className={`iso-pill ${
+                  hoveredBuilding.summary?.connected ? 'iso-pill--ok' : 'iso-pill--danger'
+                }`}
+              >
+                {hoveredBuilding.summary?.connected ? 'Road Connected' : 'Disconnected'}
+              </span>
+              {hoveredBuilding.entranceInfo && (
+                <span className="iso-pill iso-pill--passive">
+                  Entrance: {hoveredBuilding.rotation}°{' '}
+                  {formatFacingDirection(hoveredBuilding.entranceInfo.facing)}
+                </span>
+              )}
+              {hoveredBuilding.isMotivated && (
+                <span className="iso-pill iso-pill--motivated">
+                  ★ Motivated 2×{hoveredBuilding.motivatedBy ? ` (${hoveredBuilding.motivatedBy})` : ''}
+                </span>
+              )}
+              {hoveredBuilding.isPolished && (
+                <span className="iso-pill iso-pill--polished">
+                  ✦ Polished 2× ({formatDurationShort(hoveredBuilding.polishedRemainingSec)})
+                </span>
+              )}
+            </div>
+
+            {hoveredBuilding.def.category === 'production' && isWorkshopsUnderstaffed && (
+              <div className="iso-understaffed-banner" role="status">
+                ⚠ Understaffed: {staffingPct}% output ({draftedCount} workers levied)
+              </div>
+            )}
+
+            {hoveredBuilding.entranceInfo && !hoveredBuilding.summary?.connected && (
+              <div className="iso-hover-warning">
+                Needs connected road at ({hoveredBuilding.entranceInfo.roadCheckTile.col},{' '}
+                {hoveredBuilding.entranceInfo.roadCheckTile.row}) to activate.
+              </div>
+            )}
+
+            {(hoveredBuilding.summary?.status === 'producing' ||
+              hoveredBuilding.summary?.status === 'ready') &&
+              hoveredActiveProduction && (
+                <div className="iso-hover-producing">
+                  {hoveredBuilding.def.category === 'production' &&
+                  isWorkshopsUnderstaffed &&
+                  hoveredActiveProduction.outputs.supplies ? (
+                    <>
+                      <strong>
+                        {formatUnderstaffedActiveText(
+                          hoveredActiveProduction.name,
+                          hoveredActiveProduction.outputs.supplies,
+                          hoveredBuilding.isMotivated,
+                        )}
+                      </strong>
+                      {hoveredBuilding.summary.status === 'producing' &&
+                      hoveredBuilding.summary.readyInSec
+                        ? ` · ${formatDurationShort(hoveredBuilding.summary.readyInSec)} left`
+                        : ''}
+                    </>
+                  ) : (
+                    <>
+                      <strong>Producing:</strong> {hoveredActiveProduction.name} (
+                      +{formatResourceBundle(hoveredActiveProduction.outputs)})
+                      {hoveredBuilding.summary.status === 'producing' &&
+                      hoveredBuilding.summary.readyInSec
+                        ? ` · ${formatDurationShort(hoveredBuilding.summary.readyInSec)} left`
+                        : ''}
+                    </>
+                  )}
+                </div>
+              )}
+
+            <div className="iso-hover-stats">
+              {hoveredBuilding.def.populationProvided > 0 && (
+                <span>+{hoveredBuilding.def.populationProvided} Pop</span>
+              )}
+              {hoveredBuilding.def.populationRequired > 0 && (
+                <span>Uses {hoveredBuilding.def.populationRequired} Pop</span>
+              )}
+              {hoveredBuilding.def.happinessProvided > 0 && (
+                <span>
+                  +
+                  {hoveredBuilding.isPolished
+                    ? `${hoveredBuilding.def.happinessProvided * 2} Happiness (2×)`
+                    : `${hoveredBuilding.def.happinessProvided} Happiness`}
+                </span>
+              )}
+              {hoveredBuilding.def.coinCycle && (
+                <span>
+                  {hoveredBuilding.def.coinCycle.coins} Coins /{' '}
+                  {formatDurationShort(hoveredBuilding.def.coinCycle.durationSec)}
+                </span>
+              )}
+              {hoveredBuilding.def.productionOptions &&
+                hoveredBuilding.def.productionOptions.length > 0 && (
+                  <span>
+                    {hoveredBuilding.def.category === 'goods'
+                      ? 'Produces Goods (4h–24h)'
+                      : 'Produces Supplies (5m–24h)'}
+                  </span>
+                )}
+            </div>
+
+            <p className="iso-hover-desc">{hoveredBuilding.def.accessibleSummary}</p>
+
+            <div className="iso-hover-hint">
+              {readOnly
+                ? 'Read-only visit · Click to inspect'
+                : hoveredBuilding.summary?.status === 'ready'
+                  ? 'Click to collect ready output'
+                  : hoveredBuilding.summary?.status === 'idle' &&
+                      (hoveredBuilding.def.productionOptions?.length ?? 0) > 0
+                    ? 'Click to choose production'
+                    : 'Click to inspect details & actions'}
+            </div>
+          </div>
         )}
 
         {/* Accessible Building Inspector Card (Overlay Right/Bottom) */}
@@ -3265,6 +3799,12 @@ export function IsometricCityCanvas({
               )}
             </div>
 
+            {selectedBuilding.def.category === 'production' && isWorkshopsUnderstaffed && (
+              <div className="iso-understaffed-banner" role="status">
+                ⚠ Understaffed: {staffingPct}% output ({draftedCount} workers levied)
+              </div>
+            )}
+
             {selectedBuilding.entranceInfo && !selectedBuilding.summary?.connected && (
               <div className="iso-inspector-warning">
                 Entrance faces {formatFacingDirection(selectedBuilding.entranceInfo.facing)} — place
@@ -3308,15 +3848,38 @@ export function IsometricCityCanvas({
             )}
 
             {/* Active Production Status */}
-            {selectedBuilding.summary?.status === 'producing' && activeProductionOption && (
-              <div className="iso-inspector-producing">
-                <strong>Producing:</strong> {activeProductionOption.name} (
-                {formatResourceBundle(activeProductionOption.outputs)})
-                {selectedBuilding.summary.readyInSec
-                  ? ` · Ready in ${formatDurationShort(selectedBuilding.summary.readyInSec)}`
-                  : ''}
-              </div>
-            )}
+            {(selectedBuilding.summary?.status === 'producing' ||
+              selectedBuilding.summary?.status === 'ready') &&
+              activeProductionOption && (
+                <div className="iso-inspector-producing">
+                  {selectedBuilding.def.category === 'production' &&
+                  isWorkshopsUnderstaffed &&
+                  activeProductionOption.outputs.supplies ? (
+                    <>
+                      <strong>
+                        {formatUnderstaffedActiveText(
+                          activeProductionOption.name,
+                          activeProductionOption.outputs.supplies,
+                          selectedBuilding.isMotivated,
+                        )}
+                      </strong>
+                      {selectedBuilding.summary.status === 'producing' &&
+                      selectedBuilding.summary.readyInSec
+                        ? ` · Ready in ${formatDurationShort(selectedBuilding.summary.readyInSec)}`
+                        : ''}
+                    </>
+                  ) : (
+                    <>
+                      <strong>Producing:</strong> {activeProductionOption.name} (
+                      {formatResourceBundle(activeProductionOption.outputs)})
+                      {selectedBuilding.summary.status === 'producing' &&
+                      selectedBuilding.summary.readyInSec
+                        ? ` · Ready in ${formatDurationShort(selectedBuilding.summary.readyInSec)}`
+                        : ''}
+                    </>
+                  )}
+                </div>
+              )}
 
             {/* Idle Production / Goods Option Picker */}
             {!readOnly &&
@@ -3339,6 +3902,15 @@ export function IsometricCityCanvas({
                         busy ||
                         !canPay ||
                         (!selectedBuilding.summary?.connected && selectedBuilding.def.requiresRoad);
+                      const baseSupplies = opt.outputs.supplies;
+                      const showEffectiveSupplies =
+                        selectedBuilding.def.category === 'production' &&
+                        isWorkshopsUnderstaffed &&
+                        typeof baseSupplies === 'number' &&
+                        baseSupplies > 0;
+                      const effectiveSupplies = showEffectiveSupplies
+                        ? computeEffectiveSupplies(baseSupplies, selectedBuilding.isMotivated)
+                        : null;
                       return (
                         <button
                           key={opt.id}
@@ -3358,7 +3930,9 @@ export function IsometricCityCanvas({
                         >
                           <span className="iso-prod-name">{opt.name}</span>
                           <span className="iso-prod-output">
-                            +{formatResourceBundle(opt.outputs)}
+                            {showEffectiveSupplies && effectiveSupplies !== null
+                              ? `+${effectiveSupplies} supplies (base +${baseSupplies})`
+                              : `+${formatResourceBundle(opt.outputs)}`}
                           </span>
                           {opt.cost && (
                             <span className="iso-prod-cost">
@@ -3433,15 +4007,138 @@ export function IsometricCityCanvas({
           </aside>
         )}
 
-        {/* Bottom-left compact keyboard/tile coordinate readout */}
-        <div className="iso-status-strip" aria-hidden="true">
-          <span>
+      </div>
+
+      {/* Bottom Control Bar Directly Below Projection Window (Bottom-Left Build Button + Sprouting Menu) */}
+      <div className="iso-bottom-bar">
+        {!readOnly && (
+          <div className="iso-build-anchor">
+            {buildDrawerOpen && (
+              <aside
+                id="iso-build-menu"
+                className="iso-drawer iso-drawer--sprout"
+                role="region"
+                aria-label="Quick Build Menu"
+              >
+                <div className="iso-drawer-header">
+                  <h3>Build in {state.city.name}</h3>
+                  <button
+                    type="button"
+                    className="iso-icon-close"
+                    aria-label="Close build menu"
+                    onClick={() => {
+                      setBuildDrawerOpen(false);
+                      buildButtonRef.current?.focus();
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+                <p className="iso-drawer-subtitle">
+                  Select a building to preview its isometric footprint on the map.
+                </p>
+                <ul className="iso-build-list">
+                  {unlockedBuildables.map((def) => {
+                    const affordable = canAfford(state.inventory, def.buildCost);
+                    const enoughPop =
+                      def.populationRequired === 0 ||
+                      observation.population.available >= def.populationRequired;
+                    const canStart = affordable && enoughPop;
+                    const isSelectedDef = placingBuildingDefId === def.id;
+
+                    return (
+                      <li key={def.id} className="iso-build-item">
+                        <div className="iso-build-item-top">
+                          <span
+                            className="iso-color-swatch"
+                            style={{
+                              backgroundColor: def.visualHint.primaryColor,
+                              borderColor: def.visualHint.accentColor,
+                            }}
+                            aria-hidden="true"
+                          />
+                          <div className="iso-build-item-info">
+                            <strong>{def.name}</strong>
+                            <span className="iso-build-meta">
+                              {def.footprint.width}×{def.footprint.height} ·{' '}
+                              {formatResourceBundle(def.buildCost)}
+                              {def.populationRequired > 0 ? ` · ${def.populationRequired} pop` : ''}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="iso-build-summary">{def.accessibleSummary}</p>
+                        <div className="iso-build-item-actions">
+                          <button
+                            type="button"
+                            className={`iso-btn ${isSelectedDef ? 'iso-btn--active' : 'iso-btn--primary'}`}
+                            disabled={!canStart || busy}
+                            onClick={() => {
+                              if (isSelectedDef) {
+                                onSelectPlacingBuilding(null);
+                                onAnnounce(`Cancelled placing ${def.name}.`);
+                              } else {
+                                onSelectPlacingBuilding(def.id);
+                                setBuildDrawerOpen(false);
+                                setSelectedBuildingId(null);
+                                onAnnounce(
+                                  `Placement mode active for ${def.name}. Click a valid green tile on the map or press Enter.`,
+                                );
+                              }
+                            }}
+                          >
+                            {isSelectedDef ? 'Placing…' : 'Place on Map'}
+                          </button>
+                          {!affordable && <span className="iso-build-warn">Need resources</span>}
+                          {affordable && !enoughPop && (
+                            <span className="iso-build-warn">
+                              Need {def.populationRequired} free pop
+                            </span>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </aside>
+            )}
+
+            <button
+              ref={buildButtonRef}
+              type="button"
+              className={`iso-btn iso-btn--build ${
+                buildDrawerOpen || placingDef ? 'iso-btn--build-open' : ''
+              }`}
+              aria-expanded={buildDrawerOpen}
+              aria-controls="iso-build-menu"
+              onClick={() => {
+                if (placingDef && !buildDrawerOpen) {
+                  onSelectPlacingBuilding(null);
+                  onAnnounce('Exited build placement mode.');
+                } else {
+                  setBuildDrawerOpen((prev) => !prev);
+                }
+              }}
+            >
+              <span aria-hidden="true">{placingDef ? '✕' : '⚒'}</span>
+              <span>
+                {placingDef
+                  ? `Cancel ${placingDef.name}`
+                  : buildDrawerOpen
+                    ? 'Close Build'
+                    : 'Build'}
+              </span>
+            </button>
+          </div>
+        )}
+
+        <div className="iso-bottom-status" aria-hidden="true">
+          <span className="iso-tile-badge">
             Tile: ({(hoveredTile ?? cursorTile).col}, {(hoveredTile ?? cursorTile).row})
           </span>
-          <span>
+          <span className="iso-shortcut-hint">
             {readOnly
-              ? 'Read-only visit · Drag to pan · Scroll or +/− to zoom · Click or Arrows + Enter to inspect'
-              : 'Drag to pan · Scroll or +/− to zoom · Arrows + Enter to play by keyboard'}
+              ? 'Read-only visit · Drag to pan · Scroll or +/− to zoom · L magnifier (hold to turn off) · Click or Arrows + Enter to inspect'
+              : 'Drag to pan · Scroll or +/− to zoom · L magnifier (hold to turn off) · Arrows + Enter to play'}
           </span>
         </div>
       </div>

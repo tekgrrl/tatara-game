@@ -1,16 +1,24 @@
 import type {
   ArmySlot,
+  AutoBattleClash,
+  AutoBattleOutcomeLabel,
   BattleState,
   BattleUnit,
   CampaignSectorStatus,
   EraId,
   LegalBattleAttack,
   LegalBattleMove,
+  PlayerState,
   ResourceBundle,
+  SectorVisibility,
+  SemanticObservation,
   TerrainType,
+  UnitDef,
   UnitType,
 } from '@tatara/contracts';
 import { estimateBattleDamage, getTerrainAt, manhattanDistance } from '@tatara/sim-core';
+
+export const MAX_SQUAD_SIZE = 8;
 
 export interface TerrainMeta {
   type: TerrainType;
@@ -28,7 +36,31 @@ export interface UnitDisplayMeta {
   shortCode: string;
   symbol: string;
   roleLabel: string;
+  counterTag: string;
   bonusSummary: string;
+}
+
+export interface SectorTerrainBadge {
+  type: TerrainType;
+  symbol: string;
+  label: string;
+  bonusShort: string;
+  count: number;
+}
+
+export interface SquadTokenGroup {
+  unitType: UnitType;
+  name: string;
+  shortCode: string;
+  symbol: string;
+  count: number;
+}
+
+export interface RewardToken {
+  kind: 'coins' | 'supplies' | 'good' | 'score';
+  symbol: string;
+  shortText: string;
+  ariaLabel: string;
 }
 
 export interface CampaignEraGroup {
@@ -87,7 +119,26 @@ export interface BattleOutcomeSummary {
   rewardsText: string | null;
 }
 
+export interface LevyEligibility {
+  canLevy: boolean;
+  reason: string | null;
+  willDraftWorkshops: boolean;
+  projectedStaffingPct: number;
+}
+
+export interface RngBadgeDisplay {
+  label: string;
+  symbol: string;
+  tone: 'positive' | 'neutral' | 'negative';
+}
+
 const ERA_ORDER: readonly EraId[] = ['stone_age', 'bronze_age', 'iron_age'];
+
+const ERA_RANK: Record<EraId, number> = {
+  stone_age: 0,
+  bronze_age: 1,
+  iron_age: 2,
+};
 
 const ERA_LABELS: Record<EraId, string> = {
   stone_age: 'Stone Age',
@@ -141,7 +192,8 @@ const UNIT_META: Record<UnitType, UnitDisplayMeta> = {
     shortCode: 'SP',
     symbol: '⚔',
     roleLabel: 'Light Melee',
-    bonusSummary: '+3 Attack vs Outrider Horseman',
+    counterTag: '+vs Cavalry · Forest +2 DEF',
+    bonusSummary: '+3 Attack vs Outrider Horseman; Forest +2 DEF',
   },
   slinger: {
     unitType: 'slinger',
@@ -149,7 +201,17 @@ const UNIT_META: Record<UnitType, UnitDisplayMeta> = {
     shortCode: 'SL',
     symbol: '◎',
     roleLabel: 'Ranged (Range 3)',
+    counterTag: '+vs Heavy · Hills +2 ATK',
     bonusSummary: '+2 Attack vs Bronze Warrior; +2 Attack from Hills',
+  },
+  archer: {
+    unitType: 'archer',
+    name: 'Archer',
+    shortCode: 'AR',
+    symbol: '➶',
+    roleLabel: 'Long Ranged (Range 4)',
+    counterTag: '+25% vs Heavy · Hills +20%',
+    bonusSummary: '+25% vs Heavy Infantry; +20% Volley on Hills',
   },
   warrior: {
     unitType: 'warrior',
@@ -157,7 +219,8 @@ const UNIT_META: Record<UnitType, UnitDisplayMeta> = {
     shortCode: 'WR',
     symbol: '⛨',
     roleLabel: 'Heavy Melee',
-    bonusSummary: '+3 Attack vs Spearfighter',
+    counterTag: '+vs Spearfighter · Armor',
+    bonusSummary: '+3 Attack vs Spearfighter; High Armor',
   },
   horseman: {
     unitType: 'horseman',
@@ -165,7 +228,8 @@ const UNIT_META: Record<UnitType, UnitDisplayMeta> = {
     shortCode: 'HR',
     symbol: '♞',
     roleLabel: 'Fast Cavalry',
-    bonusSummary: '+3 Attack vs Slinger',
+    counterTag: '+vs Ranged · Move 4',
+    bonusSummary: '+3 Attack vs Ranged; Slowed in Swamp',
   },
 };
 
@@ -180,6 +244,10 @@ const GOODS_LABELS: Record<string, string> = {
   charcoal: 'Charcoal',
   cloth: 'Cloth',
 };
+
+export function getEraRank(era: EraId): number {
+  return ERA_RANK[era] ?? 0;
+}
 
 export function formatEraName(era: EraId): string {
   return ERA_LABELS[era] ?? era;
@@ -210,6 +278,133 @@ export function formatArmySummary(slots: readonly ArmySlot[]): string {
     .join(', ');
 }
 
+export function formatSquadList(squad: readonly UnitType[]): string {
+  if (squad.length === 0) return 'None';
+  const counts = new Map<UnitType, number>();
+  for (const unitType of squad) {
+    counts.set(unitType, (counts.get(unitType) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([unitType, count]) => `${count}× ${getUnitMeta(unitType).name}`)
+    .join(', ');
+}
+
+export function groupSquadTokens(squad: readonly UnitType[]): SquadTokenGroup[] {
+  const counts = new Map<UnitType, number>();
+  for (const unitType of squad) {
+    counts.set(unitType, (counts.get(unitType) ?? 0) + 1);
+  }
+  return Array.from(counts.entries()).map(([unitType, count]) => {
+    const meta = getUnitMeta(unitType);
+    return {
+      unitType,
+      name: meta.name,
+      shortCode: meta.shortCode,
+      symbol: meta.symbol,
+      count,
+    };
+  });
+}
+
+export function groupArmySlotTokens(slots: readonly ArmySlot[]): SquadTokenGroup[] {
+  return slots.map((slot) => {
+    const meta = getUnitMeta(slot.unitType);
+    return {
+      unitType: slot.unitType,
+      name: meta.name,
+      shortCode: meta.shortCode,
+      symbol: meta.symbol,
+      count: slot.count,
+    };
+  });
+}
+
+export function extractSectorTerrainBadges(
+  terrainRows: readonly (readonly TerrainType[])[],
+): SectorTerrainBadge[] {
+  const counts = new Map<TerrainType, number>();
+  for (const row of terrainRows) {
+    for (const tile of row) {
+      counts.set(tile, (counts.get(tile) ?? 0) + 1);
+    }
+  }
+
+  const tacticalTypes: TerrainType[] = ['forest', 'hills', 'swamp'];
+  const badges: SectorTerrainBadge[] = [];
+  for (const type of tacticalTypes) {
+    const count = counts.get(type) ?? 0;
+    if (count > 0) {
+      const meta = getTerrainMeta(type);
+      badges.push({
+        type,
+        symbol: meta.symbol,
+        label: meta.label,
+        bonusShort: meta.bonusShort,
+        count,
+      });
+    }
+  }
+
+  if (badges.length === 0) {
+    const meta = getTerrainMeta('plains');
+    badges.push({
+      type: 'plains',
+      symbol: meta.symbol,
+      label: meta.label,
+      bonusShort: meta.bonusShort,
+      count: counts.get('plains') ?? 0,
+    });
+  }
+
+  badges.sort((a, b) => b.count - a.count);
+  return badges;
+}
+
+export function extractRewardTokens(
+  rewards?: ResourceBundle,
+  scoreReward?: number,
+): RewardToken[] {
+  const tokens: RewardToken[] = [];
+  if (rewards?.coins) {
+    tokens.push({
+      kind: 'coins',
+      symbol: '◉',
+      shortText: `${rewards.coins.toLocaleString()} Coins`,
+      ariaLabel: `${rewards.coins.toLocaleString()} Coins`,
+    });
+  }
+  if (rewards?.supplies) {
+    tokens.push({
+      kind: 'supplies',
+      symbol: '⚒',
+      shortText: `${rewards.supplies.toLocaleString()} Sup`,
+      ariaLabel: `${rewards.supplies.toLocaleString()} Supplies`,
+    });
+  }
+  if (rewards?.goods) {
+    for (const [goodId, amount] of Object.entries(rewards.goods)) {
+      if (amount && amount > 0) {
+        const name = formatGoodName(goodId);
+        tokens.push({
+          kind: 'good',
+          symbol: '◆',
+          shortText: `${amount} ${name}`,
+          ariaLabel: `${amount} ${name}`,
+        });
+      }
+    }
+  }
+  if (scoreReward && scoreReward > 0) {
+    tokens.push({
+      kind: 'score',
+      symbol: '★',
+      shortText: `+${scoreReward} Score`,
+      ariaLabel: `+${scoreReward} Score`,
+    });
+  }
+  return tokens;
+}
+
 export function formatRewardsSummary(
   rewards?: ResourceBundle,
   scoreReward?: number,
@@ -232,6 +427,108 @@ export function formatRewardsSummary(
     parts.push(`+${scoreReward} Score`);
   }
   return parts.length > 0 ? parts.join(' • ') : 'No rewards';
+}
+
+export function evaluateUnitLevyEligibility(
+  unit: UnitDef,
+  state: PlayerState,
+  observation: SemanticObservation,
+): LevyEligibility {
+  const currentSquad = state.army?.squad ?? [];
+  const used = observation.population.used;
+  const available = observation.population.available;
+  const nextAvailable = available - unit.populationCost;
+  const maxTemporaryDraft = Math.floor(used * 0.8);
+  const willDraftWorkshops = nextAvailable < 0;
+  const projectedMult = willDraftWorkshops
+    ? Math.max(0.5, (used + nextAvailable) / Math.max(1, used))
+    : 1;
+  const projectedStaffingPct = Math.round(projectedMult * 100);
+
+  if (currentSquad.length >= MAX_SQUAD_SIZE) {
+    return {
+      canLevy: false,
+      reason: `Squad full (${MAX_SQUAD_SIZE}/${MAX_SQUAD_SIZE})`,
+      willDraftWorkshops,
+      projectedStaffingPct,
+    };
+  }
+
+  if (getEraRank(unit.era) > getEraRank(state.era)) {
+    return {
+      canLevy: false,
+      reason: `Requires ${formatEraName(unit.era)}`,
+      willDraftWorkshops,
+      projectedStaffingPct,
+    };
+  }
+
+  if (state.inventory.supplies < unit.equipSuppliesCost) {
+    return {
+      canLevy: false,
+      reason: `Need ${unit.equipSuppliesCost} sup`,
+      willDraftWorkshops,
+      projectedStaffingPct,
+    };
+  }
+
+  if (nextAvailable < -maxTemporaryDraft) {
+    return {
+      canLevy: false,
+      reason: `Need ${unit.populationCost} pop (build housing)`,
+      willDraftWorkshops: true,
+      projectedStaffingPct,
+    };
+  }
+
+  return {
+    canLevy: true,
+    reason: null,
+    willDraftWorkshops,
+    projectedStaffingPct,
+  };
+}
+
+export function getOutcomeBadgeClass(label: AutoBattleOutcomeLabel): string {
+  switch (label) {
+    case 'Decisive Victory':
+    case 'Favorable':
+      return 'badge-ready';
+    case 'Close Fight':
+    case 'Risky':
+      return 'badge-warning';
+    case 'Unfavorable':
+      return 'badge-danger';
+  }
+}
+
+export function formatVisibilityLabel(visibility: SectorVisibility): string {
+  switch (visibility) {
+    case 'full':
+      return '👁 Full Intel — All enemy units visible';
+    case 'partial':
+      return '◐ Partial Intel — Some enemy units hidden';
+    case 'hidden':
+      return '◌ Fog of War — Scout required';
+  }
+}
+
+export function formatRngDeltaBadge(rngDeltaPct: number, rngReason: string): RngBadgeDisplay {
+  const sign = rngDeltaPct > 0 ? '+' : '';
+  const label = `${sign}${rngDeltaPct}% · ${rngReason}`;
+  if (rngDeltaPct >= 3) {
+    return { label, symbol: '▲', tone: 'positive' };
+  }
+  if (rngDeltaPct <= -3) {
+    return { label, symbol: '▼', tone: 'negative' };
+  }
+  return { label, symbol: '•', tone: 'neutral' };
+}
+
+export function formatClashMathFormula(clash: AutoBattleClash): string {
+  const sign = clash.rngDeltaPct > 0 ? '+' : '';
+  const elim = clash.eliminated ? ' · Eliminated!' : '';
+  return `Base ${clash.baseDamage.toFixed(1)} × Counter ${clash.counterMultiplier.toFixed(2)}× × Terrain ${clash.terrainMultiplier.toFixed(2)}× × Roll ${clash.rngMultiplier.toFixed(2)}× (${sign}${clash.rngDeltaPct}%) = ${clash.finalDamage} dmg · HP ${clash.defenderHpBefore} → ${clash.defenderHpAfter}${elim}`;
 }
 
 export function groupSectorsByEra(

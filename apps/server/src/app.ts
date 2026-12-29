@@ -8,6 +8,7 @@ import {
   GameCommandSchema,
   GoodsIdSchema,
   LLMActionChoiceSchema,
+  UnitTypeSchema,
 } from '@tatara/contracts';
 import {
   BUILDINGS,
@@ -47,6 +48,7 @@ import {
   buildWonderForPlayer,
   contributeToWonder,
   createGuildForPlayer,
+  forecastBattleForPlayer,
   getCampaignForPlayer,
   joinGuildForPlayer,
   leaveGuildForPlayer,
@@ -54,6 +56,7 @@ import {
   performBattleAutoResolve,
   performBattleRetreat,
   postGuildMessageForPlayer,
+  runAutoBattleForPlayer,
   startBattleForPlayer,
 } from './phase5-service.js';
 
@@ -149,6 +152,19 @@ const ContributeWonderBodySchema = z.object({
 const StartBattleBodySchema = z.object({
   playerId: z.string().min(1),
   sectorId: z.string().min(1),
+  squad: z.array(UnitTypeSchema).max(8).optional(),
+});
+
+const ForecastBattleBodySchema = z.object({
+  playerId: z.string().min(1),
+  sectorId: z.string().min(1),
+  squad: z.array(UnitTypeSchema).max(8).optional(),
+});
+
+const RunAutoBattleBodySchema = z.object({
+  playerId: z.string().min(1),
+  sectorId: z.string().min(1),
+  seed: z.number().int().optional(),
 });
 
 const BattleActionBodySchema = z.object({
@@ -255,6 +271,7 @@ export async function buildServer(
           score: p.score,
           unlockedTechsCount: p.state.research.unlockedTechs.length,
           buildingsCount: p.state.city.buildings.length,
+          unlockedPlotsCount: p.state.city.unlockedPlots.length,
         })),
       };
     },
@@ -876,6 +893,68 @@ export async function buildServer(
   );
 
   app.post<{ Params: { worldId: string } }>(
+    '/api/worlds/:worldId/battles/forecast',
+    async (req, reply) => {
+      const world = db.getWorld(req.params.worldId);
+      if (!world) {
+        return reply.status(404).send({ ok: false, error: 'World not found.' });
+      }
+      const parsed = ForecastBattleBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
+      }
+      const res = forecastBattleForPlayer(
+        db,
+        world.id,
+        parsed.data.playerId,
+        parsed.data.sectorId,
+        parsed.data.squad,
+        registry,
+      );
+      if (!res.ok) {
+        return reply.status(res.status).send({ ok: false, error: res.error });
+      }
+      return res;
+    },
+  );
+
+  app.post<{ Params: { worldId: string } }>(
+    '/api/worlds/:worldId/battles/auto-battle',
+    async (req, reply) => {
+      const world = db.getWorld(req.params.worldId);
+      if (!world) {
+        return reply.status(404).send({ ok: false, error: 'World not found.' });
+      }
+      const parsed = RunAutoBattleBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
+      }
+      const player = db.getPlayerRecord(parsed.data.playerId);
+      if (!player || player.worldId !== world.id) {
+        return reply.status(404).send({ ok: false, error: 'Player not found in world.' });
+      }
+      if (!checkPlayerWriteAuth(player, req.headers.authorization)) {
+        return reply.status(401).send({ ok: false, error: 'Invalid or missing Bearer token.' });
+      }
+
+      const nowMs = db.getWorldNowMs(world.id, nowFn());
+      const res = runAutoBattleForPlayer(
+        db,
+        world.id,
+        parsed.data.playerId,
+        parsed.data.sectorId,
+        nowMs,
+        parsed.data.seed,
+        registry,
+      );
+      if (!res.ok) {
+        return reply.status(res.status).send({ ok: false, error: res.error });
+      }
+      return res;
+    },
+  );
+
+  app.post<{ Params: { worldId: string } }>(
     '/api/worlds/:worldId/battles/start',
     async (req, reply) => {
       const world = db.getWorld(req.params.worldId);
@@ -901,6 +980,7 @@ export async function buildServer(
         parsed.data.playerId,
         parsed.data.sectorId,
         nowMs,
+        parsed.data.squad,
         registry,
       );
       if (!res.ok) {

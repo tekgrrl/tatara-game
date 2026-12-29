@@ -82,9 +82,9 @@ export function seedWorld(
         },
         registry,
       );
-      // Stagger initial wake times across 0..20 minutes so the community feels organic
+      // Stagger initial wake times across 15..35 minutes so humans have a fair orientation grace window
       db.upsertPlayer(worldId, npc, {
-        nextWakeAtMs: nowMs + idx * 4 * 60_000,
+        nextWakeAtMs: nowMs + (15 + idx * 5) * 60_000,
         nowMs,
       });
       neighborIds.push(npcId);
