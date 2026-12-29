@@ -875,3 +875,14 @@ export function formatBattleOutcomeSummary(battle: BattleState): BattleOutcomeSu
       };
   }
 }
+
+/** Describes when a conquered sector pays refight rewards again, or null if it isn't conquered. */
+export function formatRefightStatus(
+  sector: Pick<CampaignSectorStatus, 'nextRewardAtMs'>,
+  nowMs: number,
+): string | null {
+  if (sector.nextRewardAtMs === null) return null;
+  const minutes = Math.ceil((sector.nextRewardAtMs - nowMs) / 60_000);
+  if (minutes <= 0) return 'Refight rewards are available now (25% coins and supplies).';
+  return `Refights pay no rewards for another ${Math.floor(minutes / 60)}h ${minutes % 60}m.`;
+}

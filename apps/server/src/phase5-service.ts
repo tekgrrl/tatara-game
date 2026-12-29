@@ -416,21 +416,50 @@ export function contributeToWonder(
 
 // === CAMPAIGN & ACCESSIBLE TACTICAL COMBAT ===
 
+/** World time between reward payouts for refighting a conquered sector. */
+export const SECTOR_REFIGHT_COOLDOWN_MS = 24 * 3600_000;
+
+function listSectorStatuses(
+  db: TataraDatabase,
+  worldId: string,
+  player: PlayerState,
+  registry: GameDataRegistry,
+): CampaignSectorStatus[] {
+  const progress = db.listCampaignProgress(worldId, player.id);
+  return registry.campaignSectorsOrdered.map((sector, idx, all) => {
+    const record = progress.get(sector.id);
+    const previous = all[idx - 1];
+    let lockReason: string | null = null;
+    if (!record) {
+      if (previous && !progress.has(previous.id)) {
+        lockReason = `Conquer ${previous.name} first to unlock ${sector.name}.`;
+      } else if (registry.getEraOrder(sector.era) > registry.getEraOrder(player.era)) {
+        lockReason = `Reach the ${registry.getEra(sector.era).name} to unlock ${sector.name}.`;
+      }
+    }
+    return {
+      ...sector,
+      conquered: record !== undefined,
+      conqueredAtMs: record?.conqueredAtMs ?? null,
+      locked: lockReason !== null,
+      lockReason,
+      nextRewardAtMs: record ? record.lastRewardedAtMs + SECTOR_REFIGHT_COOLDOWN_MS : null,
+    };
+  });
+}
+
+function isRewardOnCooldown(status: CampaignSectorStatus, nowMs: number): boolean {
+  return status.nextRewardAtMs !== null && nowMs < status.nextRewardAtMs;
+}
+
 export function getCampaignForPlayer(
   db: TataraDatabase,
   worldId: string,
   playerId: string,
   registry: GameDataRegistry = DEFAULT_GAME_DATA,
 ): { sectors: CampaignSectorStatus[]; activeBattle: BattleState | null } {
-  const conqueredMap = db.listConqueredSectors(worldId, playerId);
-  const sectors: CampaignSectorStatus[] = registry.campaignSectorsOrdered.map((s) => {
-    const conqueredAt = conqueredMap.get(s.id) ?? null;
-    return {
-      ...s,
-      conquered: conqueredAt !== null,
-      conqueredAtMs: conqueredAt,
-    };
-  });
+  const player = db.getPlayerRecord(playerId);
+  const sectors = player ? listSectorStatuses(db, worldId, player.state, registry) : [];
   const activeRec = db.getActiveBattleForPlayer(worldId, playerId);
   return {
     sectors,
@@ -497,8 +526,13 @@ export function runAutoBattleForPlayer(
     };
   }
 
-  const conquered = db.listConqueredSectors(worldId, playerId);
-  const alreadyConquered = conquered.has(sector.id);
+  const status = listSectorStatuses(db, worldId, player.state, registry).find(
+    (s) => s.id === sector.id,
+  )!;
+  if (status.lockReason) {
+    return { ok: false, status: 409, error: status.lockReason };
+  }
+  const alreadyConquered = status.conquered;
   const seed =
     explicitSeed !== undefined
       ? explicitSeed
@@ -506,6 +540,7 @@ export function runAutoBattleForPlayer(
 
   const report = resolveAlgorithmicAutoBattle(sector, squad, seed, registry, {
     alreadyConquered,
+    rewardsOnCooldown: isRewardOnCooldown(status, nowMs),
   });
 
   const { research } = applyLazyResearchRegen(player.state.research, nowMs);
@@ -568,6 +603,8 @@ export function runAutoBattleForPlayer(
     db.upsertPlayer(worldId, updatedState, { nowMs });
     if (report.outcome === 'victory' && !alreadyConquered) {
       db.markSectorConquered(worldId, playerId, sector.id, nowMs);
+    } else if (report.rewardsGranted) {
+      db.markSectorRewarded(worldId, playerId, sector.id, nowMs);
     }
     db.insertEvents(worldId, events);
   });
@@ -592,7 +629,6 @@ export function startBattleForPlayer(
   playerId: string,
   sectorId: string,
   nowMs: number,
-  overrideSquad?: readonly UnitType[],
   registry: GameDataRegistry = DEFAULT_GAME_DATA,
 ): { ok: true; battle: BattleState } | { ok: false; status: number; error: string } {
   const player = db.getPlayerRecord(playerId);
@@ -604,7 +640,14 @@ export function startBattleForPlayer(
     return { ok: false, status: 404, error: `Unknown campaign sector: ${sectorId}` };
   }
 
-  const squad = overrideSquad ?? player.state.army?.squad ?? [];
+  const { lockReason } = listSectorStatuses(db, worldId, player.state, registry).find(
+    (s) => s.id === sector.id,
+  )!;
+  if (lockReason) {
+    return { ok: false, status: 409, error: lockReason };
+  }
+
+  const squad = player.state.army?.squad ?? [];
   if (squad.length < 1) {
     return {
       ok: false,
@@ -657,11 +700,14 @@ function finalizeBattleRewardsIfVictory(
   }
 
   if (battle.status === 'victory') {
-    const conquered = db.listConqueredSectors(worldId, playerId);
-    const alreadyConquered = conquered.has(battle.sectorId);
+    const status = listSectorStatuses(db, worldId, player.state, registry).find(
+      (s) => s.id === battle.sectorId,
+    );
     const sector = registry.getCampaignSector(battle.sectorId);
 
-    if (sector && !alreadyConquered) {
+    if (!sector || !status || isRewardOnCooldown(status, nowMs)) {
+      db.upsertPlayer(worldId, updatedState, { nowMs });
+    } else if (!status.conquered) {
       const added = addResources(updatedState.inventory, sector.rewards);
       updatedState = {
         ...updatedState,
@@ -688,7 +734,7 @@ function finalizeBattleRewardsIfVictory(
         };
         db.insertEvents(worldId, [ev]);
       });
-    } else if (sector) {
+    } else {
       // Skirmish replay reward (25% coins/supplies + 10 score)
       const added = addResources(updatedState.inventory, {
         coins: Math.round((sector.rewards.coins ?? 0) * 0.25),
@@ -701,7 +747,10 @@ function finalizeBattleRewardsIfVictory(
         inventory: added.inventory,
       };
       rewardsGranted = true;
-      db.upsertPlayer(worldId, updatedState, { nowMs });
+      db.transaction(() => {
+        db.upsertPlayer(worldId, updatedState, { nowMs });
+        db.markSectorRewarded(worldId, playerId, sector.id, nowMs);
+      });
     }
   } else if (battle.status === 'defeat') {
     db.upsertPlayer(worldId, updatedState, { nowMs });
@@ -760,6 +809,13 @@ export function performBattleAutoResolve(
   if (!rec) {
     return { ok: false, status: 404, error: 'Battle not found.' };
   }
+  if (rec.state.status !== 'active') {
+    return {
+      ok: false,
+      status: 400,
+      error: `Battle has already ended (${rec.state.status}).`,
+    };
+  }
   const resolved = autoResolveBattle(rec.state);
   db.upsertBattle(rec.worldId, rec.playerId, resolved, nowMs);
   const { rewardsGranted, observation } = finalizeBattleRewardsIfVictory(
@@ -782,6 +838,13 @@ export function performBattleRetreat(
   const rec = db.getBattle(battleId);
   if (!rec) {
     return { ok: false, status: 404, error: 'Battle not found.' };
+  }
+  if (rec.state.status !== 'active') {
+    return {
+      ok: false,
+      status: 400,
+      error: `Battle has already ended (${rec.state.status}).`,
+    };
   }
   const retreated: BattleState = {
     ...rec.state,

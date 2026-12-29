@@ -35,6 +35,7 @@ import {
   groupArmySlotTokens,
   groupSectorsByEra,
   groupSquadTokens,
+  formatRefightStatus,
   moveBattleGridCursor,
 } from './combatHelpers';
 
@@ -43,6 +44,9 @@ function makeSectorStatuses(): CampaignSectorStatus[] {
     ...sector,
     conquered: idx === 0,
     conqueredAtMs: idx === 0 ? 1_700_000_000_000 : null,
+    locked: idx > 1,
+    lockReason: idx > 1 ? 'Conquer the previous sector first.' : null,
+    nextRewardAtMs: idx === 0 ? 1_700_086_400_000 : null,
   }));
 }
 
@@ -398,5 +402,13 @@ describe('combatHelpers', () => {
         expect(summary.rewardsText).toBeNull();
       }
     });
+  });
+
+  it('explains when refighting a conquered sector pays out again', () => {
+    const [conquered, open] = makeSectorStatuses();
+    const readyAt = conquered!.nextRewardAtMs!;
+    expect(formatRefightStatus(open!, readyAt)).toBeNull();
+    expect(formatRefightStatus(conquered!, readyAt - 90 * 60_000)).toContain('1h 30m');
+    expect(formatRefightStatus(conquered!, readyAt)).toContain('available now');
   });
 });

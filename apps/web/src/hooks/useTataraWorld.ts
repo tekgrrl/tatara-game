@@ -797,7 +797,7 @@ export function useTataraWorld(options: UseTataraWorldOptions = {}): UseTataraWo
         const fallen = res.report.playerCasualties.length;
         announce(
           res.report.outcome === 'victory'
-            ? `Auto-battle victory at ${res.report.sectorName}! ${survived} of ${res.report.playerInitialCount} units survived (${fallen} fallen).${res.report.rewardsGranted ? ' Sector conquered and rewards claimed.' : ''}`
+            ? `Auto-battle victory at ${res.report.sectorName}! ${survived} of ${res.report.playerInitialCount} units survived (${fallen} fallen).${res.report.rewardsGranted ? ' Rewards claimed.' : ' No rewards: this sector paid out in the last 24 hours.'}`
             : `Auto-battle defeat at ${res.report.sectorName}. ${survived} survived, ${fallen} fallen.`,
         );
         await syncAfterMutation(pid);
@@ -853,7 +853,7 @@ export function useTataraWorld(options: UseTataraWorldOptions = {}): UseTataraWo
         const latestLog = res.battle.log[res.battle.log.length - 1];
         if (res.battle.status === 'victory') {
           announce(
-            `Victory at ${res.battle.sectorName}!${res.rewardsGranted ? ' Sector conquered and rewards claimed.' : ''}`,
+            `Victory at ${res.battle.sectorName}!${res.rewardsGranted ? ' Rewards claimed.' : ' No rewards: this sector paid out in the last 24 hours.'}`,
           );
         } else if (res.battle.status === 'defeat') {
           announce(`Defeat at ${res.battle.sectorName}. Regroup and try again.`);

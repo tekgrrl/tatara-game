@@ -306,6 +306,7 @@ export class TataraDatabase {
         player_id TEXT NOT NULL REFERENCES players(id) ON DELETE CASCADE,
         sector_id TEXT NOT NULL,
         conquered_at_ms INTEGER NOT NULL,
+        last_rewarded_at_ms INTEGER,
         PRIMARY KEY (world_id, player_id, sector_id)
       );
 
@@ -323,6 +324,14 @@ export class TataraDatabase {
       CREATE INDEX IF NOT EXISTS idx_active_battles_player
         ON active_battles (world_id, player_id, status);
     `);
+
+    // Databases created before refight cooldowns lack this column
+    const progressColumns = this.db.prepare('PRAGMA table_info(campaign_progress)').all() as Array<
+      Record<string, unknown>
+    >;
+    if (!progressColumns.some((c) => c.name === 'last_rewarded_at_ms')) {
+      this.db.exec('ALTER TABLE campaign_progress ADD COLUMN last_rewarded_at_ms INTEGER');
+    }
   }
 
   close(): void {
@@ -1126,15 +1135,22 @@ export class TataraDatabase {
 
   // === CAMPAIGN PROGRESS & ACTIVE BATTLES ===
 
-  listConqueredSectors(worldId: string, playerId: string): Map<string, number> {
+  listCampaignProgress(
+    worldId: string,
+    playerId: string,
+  ): Map<string, { conqueredAtMs: number; lastRewardedAtMs: number }> {
     const rows = this.db
       .prepare(
-        `SELECT sector_id, conquered_at_ms FROM campaign_progress WHERE world_id = ? AND player_id = ?`,
+        `SELECT sector_id, conquered_at_ms, last_rewarded_at_ms FROM campaign_progress WHERE world_id = ? AND player_id = ?`,
       )
       .all(worldId, playerId) as Record<string, unknown>[];
-    const map = new Map<string, number>();
+    const map = new Map<string, { conqueredAtMs: number; lastRewardedAtMs: number }>();
     for (const r of rows) {
-      map.set(String(r.sector_id), Number(r.conquered_at_ms));
+      const conqueredAtMs = Number(r.conquered_at_ms);
+      map.set(String(r.sector_id), {
+        conqueredAtMs,
+        lastRewardedAtMs: Number(r.last_rewarded_at_ms ?? conqueredAtMs),
+      });
     }
     return map;
   }
@@ -1151,6 +1167,20 @@ export class TataraDatabase {
          VALUES (?, ?, ?, ?)`,
       )
       .run(worldId, playerId, sectorId, conqueredAtMs);
+  }
+
+  markSectorRewarded(
+    worldId: string,
+    playerId: string,
+    sectorId: string,
+    rewardedAtMs: number,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE campaign_progress SET last_rewarded_at_ms = ?
+         WHERE world_id = ? AND player_id = ? AND sector_id = ?`,
+      )
+      .run(rewardedAtMs, worldId, playerId, sectorId);
   }
 
   private rowToActiveBattle(row: Record<string, unknown>): ActiveBattleRecord {

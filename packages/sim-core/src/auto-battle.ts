@@ -537,13 +537,15 @@ export function resolveAlgorithmicAutoBattle(
   squad: readonly UnitType[],
   seed: number,
   registry: GameDataRegistry = DEFAULT_GAME_DATA,
-  options: { alreadyConquered?: boolean } = {},
+  options: { alreadyConquered?: boolean; rewardsOnCooldown?: boolean } = {},
 ): AutoBattleReport {
   const forecast = forecastAutoBattle(sector, squad, registry);
   const sim = runCoreSimulation(sector, squad, seed, registry);
   const isVictory = sim.outcome === 'victory';
 
-  const rewards = isVictory
+  const paysOut = isVictory && !options.rewardsOnCooldown;
+
+  const rewards = paysOut
     ? options.alreadyConquered
       ? {
           coins: Math.round((sector.rewards.coins ?? 0) * 0.25),
@@ -551,7 +553,7 @@ export function resolveAlgorithmicAutoBattle(
         }
       : sector.rewards
     : undefined;
-  const scoreReward = isVictory ? (options.alreadyConquered ? 10 : sector.scoreReward) : 0;
+  const scoreReward = paysOut ? (options.alreadyConquered ? 10 : sector.scoreReward) : 0;
 
   return {
     seed,
@@ -565,7 +567,7 @@ export function resolveAlgorithmicAutoBattle(
     playerCasualties: sim.playerCasualties,
     enemyTotalCount: sim.enemyTotalCount,
     enemyEliminatedCount: sim.enemyEliminatedCount,
-    rewardsGranted: isVictory,
+    rewardsGranted: paysOut,
     rewards,
     scoreReward,
   };

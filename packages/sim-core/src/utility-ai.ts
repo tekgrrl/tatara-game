@@ -8,7 +8,11 @@ import type {
 import { DEFAULT_GAME_DATA, type GameDataRegistry } from '@tatara/game-data';
 import { executeCommand } from './engine.js';
 import { createRng, type SeededRng } from './rng.js';
-import { buildSemanticObservation } from './semantic.js';
+import {
+  buildSemanticObservation,
+  EXTEND_ROAD_PRIORITY,
+  RECONNECT_ROAD_PRIORITY,
+} from './semantic.js';
 
 const DEFAULT_PERSONA: PersonaDef = {
   id: 'default_balanced',
@@ -74,7 +78,9 @@ export function scoreActionForPersona(
       const existingSameCat = obs.buildings.filter((b) => b.category === def.category).length;
 
       if (def.category === 'road') {
-        return 58 + jitter;
+        // Finish reconnecting first, follow planned extensions, and don't pave the city for happiness
+        if (action.priorityHint >= RECONNECT_ROAD_PRIORITY) return 135 + jitter;
+        return (action.priorityHint >= EXTEND_ROAD_PRIORITY ? 58 : 10) + jitter;
       }
 
       if (def.category === 'cultural' || def.category === 'decoration') {
@@ -107,6 +113,10 @@ export function scoreActionForPersona(
 
       return 25 + jitter;
     }
+
+    case 'move_building':
+      // Only offered when the city is walled in
+      return 125 + jitter;
 
     default:
       return 10 + jitter;

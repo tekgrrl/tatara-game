@@ -65,6 +65,11 @@ export type CampaignSectorDef = z.infer<typeof CampaignSectorDefSchema>;
 export const CampaignSectorStatusSchema = CampaignSectorDefSchema.extend({
   conquered: z.boolean(),
   conqueredAtMs: z.number().int().min(0).nullable(),
+  /** Unconquered sectors stay locked until the previous sector and the sector's era are reached. */
+  locked: z.boolean(),
+  lockReason: z.string().nullable(),
+  /** World time at which refighting a conquered sector pays rewards again. */
+  nextRewardAtMs: z.number().int().min(0).nullable(),
 });
 export type CampaignSectorStatus = z.infer<typeof CampaignSectorStatusSchema>;
 
