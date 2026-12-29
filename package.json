@@ -1,0 +1,26 @@
+{
+  "name": "tatara",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tatara: Ages of Making — A Forge of Empires-inspired, accessibility-first browser game with a living emulated community and local LLM agent support.",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "tsc -b packages/contracts packages/game-data packages/sim-core apps/server apps/agent-cli && npm --workspace=@tatara/web run typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start:server": "node apps/server/dist/index.js",
+    "dev:web": "npm --workspace=@tatara/web run dev",
+    "build:web": "npm --workspace=@tatara/web run build",
+    "cli": "node apps/agent-cli/dist/index.js"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.1"
+  }
+}

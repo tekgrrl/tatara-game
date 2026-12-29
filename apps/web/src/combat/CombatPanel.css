@@ -1,0 +1,715 @@
+/* ==========================================================================
+   Tatara: Ages of Making — Campaign Map & Accessible Tactical Battle Styles
+   Uses theme.css CSS tokens for Standard + WCAG AAA High-Contrast & Reduced Motion
+   ========================================================================== */
+
+.combat-root {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.combat-header-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+}
+
+.combat-heading-2 {
+  margin: 0 0 0.2rem;
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.35rem;
+  line-height: 1.25;
+  color: var(--text-primary);
+}
+
+.combat-heading-3 {
+  margin: 0 0 0.35rem;
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.1rem;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.combat-heading-4 {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.combat-muted {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+}
+
+.combat-progress-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* Campaign Map Era Groups & Sector Cards */
+.combat-era-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.combat-era-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 2px solid var(--border-subtle);
+}
+
+.combat-sector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr));
+  gap: 0.85rem;
+}
+
+.combat-sector-card {
+  background: var(--bg-elevated);
+  border: 2px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.combat-sector-card-conquered {
+  border-color: var(--status-ready);
+}
+
+.combat-sector-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.combat-sector-title {
+  margin: 0;
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 1.08rem;
+  color: var(--text-primary);
+}
+
+.combat-sector-order {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-right: 0.4rem;
+}
+
+.combat-sector-desc {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--text-primary);
+}
+
+.combat-meta-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.45rem;
+  padding: 0.65rem 0.75rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.combat-meta-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.combat-meta-dl dt {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.combat-meta-dl dd {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.combat-sector-actions {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+/* Active Battle Banner & Layout */
+.combat-battle-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.combat-battle-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.combat-battle-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.combat-btn-danger {
+  background: var(--status-danger-bg);
+  color: var(--status-danger);
+  border-color: var(--status-danger);
+}
+
+.combat-btn-danger:hover:not(:disabled) {
+  background: var(--status-danger);
+  color: #ffffff;
+}
+
+[data-theme='high-contrast'] .combat-btn-danger:hover:not(:disabled) {
+  color: #000000;
+}
+
+/* Outcome Banner (Victory / Defeat / Retreated) */
+.combat-outcome-banner {
+  border-radius: var(--radius-md);
+  border: 2px solid var(--border-strong);
+  padding: 1rem 1.15rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+.combat-outcome-victory {
+  background: var(--status-ready-bg);
+  border-color: var(--status-ready);
+}
+
+.combat-outcome-defeat {
+  background: var(--status-danger-bg);
+  border-color: var(--status-danger);
+}
+
+.combat-outcome-retreated {
+  background: var(--status-warning-bg);
+  border-color: var(--status-warning);
+}
+
+.combat-outcome-rewards {
+  margin: 0.35rem 0 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--status-ready);
+}
+
+/* Main Split: Tactical Grid + Plain-Language Tactical Orders */
+.combat-battle-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(20rem, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+@media (max-width: 1120px) {
+  .combat-battle-workspace {
+    grid-template-columns: 1fr;
+  }
+}
+
+.combat-grid-card,
+.combat-orders-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  min-width: 0;
+}
+
+/* Legend */
+.combat-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.85rem;
+  font-size: 0.82rem;
+}
+
+.combat-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+}
+
+.combat-legend-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.65rem;
+  height: 1.4rem;
+  padding: 0 0.25rem;
+  border-radius: 0.25rem;
+  border: 2px solid var(--border-strong);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+/* 8x6 ARIA Tactical Grid */
+.combat-grid-scroll {
+  overflow-x: auto;
+  padding-bottom: 0.25rem;
+}
+
+.combat-tactical-grid {
+  display: grid;
+  gap: 0.3rem;
+  width: 100%;
+  min-width: 38rem;
+}
+
+.combat-grid-row {
+  display: contents;
+}
+
+.combat-grid-corner,
+.combat-grid-col-header,
+.combat-grid-row-header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-radius: 0.25rem;
+  min-height: 1.85rem;
+}
+
+.combat-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.2rem;
+  min-height: 4.9rem;
+  padding: 0.3rem 0.34rem;
+  border-radius: var(--radius-sm);
+  border: 2px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.combat-cell:hover {
+  border-color: var(--border-strong);
+}
+
+.combat-cell:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
+  z-index: 3;
+}
+
+.combat-cell-selected {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
+/* Terrain Visual Patterns (Non-Color-Only: each pairs color/tint + pattern + symbol) */
+.combat-terrain-plains {
+  background: var(--bg-elevated);
+}
+
+.combat-terrain-forest {
+  background:
+    radial-gradient(circle at 82% 20%, rgba(28, 107, 58, 0.14) 0 18%, transparent 19%),
+    var(--status-ready-bg);
+  border-color: var(--status-ready);
+}
+
+.combat-terrain-hills {
+  background:
+    linear-gradient(135deg, rgba(143, 78, 0, 0.11) 25%, transparent 25%),
+    var(--status-warning-bg);
+  border-color: var(--status-warning);
+}
+
+.combat-terrain-swamp {
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      var(--status-info-bg),
+      var(--status-info-bg) 5px,
+      var(--bg-subtle) 5px,
+      var(--bg-subtle) 10px
+    );
+  border-color: var(--status-info);
+}
+
+/* Reachable Move Highlight (Pattern + Icon, Not Color Alone) */
+.combat-cell-move {
+  border: 2px dashed var(--accent-secondary);
+  box-shadow: inset 0 0 0 2px rgba(36, 92, 79, 0.28);
+}
+
+[data-theme='high-contrast'] .combat-cell-move {
+  border: 3px dashed var(--accent-secondary);
+  box-shadow: none;
+}
+
+/* Attackable Enemy Target Highlight */
+.combat-cell-attack {
+  border: 3px solid var(--status-danger);
+  box-shadow: inset 0 0 0 2px var(--status-danger-bg);
+}
+
+/* Active Unit Highlight */
+.combat-cell-active-unit {
+  border: 3px solid var(--accent-primary);
+  box-shadow: 0 0 0 2px var(--accent-primary);
+}
+
+/* Cell Top Row: Terrain Tag & Action Marker */
+.combat-cell-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.2rem;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.combat-terrain-tag {
+  color: var(--text-secondary);
+}
+
+.combat-move-marker {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.24rem;
+  border-radius: 0.2rem;
+  background: var(--accent-secondary);
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 800;
+}
+
+[data-theme='high-contrast'] .combat-move-marker {
+  color: #000000;
+}
+
+.combat-attack-marker {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.26rem;
+  border-radius: 0.2rem;
+  background: var(--status-danger);
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 800;
+}
+
+[data-theme='high-contrast'] .combat-attack-marker {
+  color: #000000;
+}
+
+/* Unit Badge Inside Cell */
+.combat-unit-badge {
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+  padding: 0.22rem 0.28rem;
+  border-radius: 0.28rem;
+  border: 2px solid var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.combat-unit-player {
+  border-color: var(--accent-secondary);
+  border-style: solid;
+}
+
+.combat-unit-enemy {
+  border-color: var(--status-danger);
+  border-style: double;
+  border-width: 3px;
+}
+
+.combat-unit-acted {
+  opacity: 0.78;
+}
+
+.combat-unit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.2rem;
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.combat-unit-owner-tag {
+  font-size: 0.66rem;
+  font-weight: 800;
+}
+
+.combat-unit-player .combat-unit-owner-tag {
+  color: var(--accent-secondary);
+}
+
+.combat-unit-enemy .combat-unit-owner-tag {
+  color: var(--status-danger);
+}
+
+.combat-hp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.combat-hp-bar-track {
+  width: 100%;
+  height: 0.36rem;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.combat-hp-bar-fill {
+  height: 100%;
+  background: var(--status-ready);
+}
+
+.combat-unit-enemy .combat-hp-bar-fill {
+  background: var(--status-danger);
+}
+
+.combat-hp-text {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.66rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  line-height: 1;
+}
+
+.combat-active-pill {
+  font-size: 0.6rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--accent-primary);
+  color: var(--accent-on-primary);
+  border-radius: 0.2rem;
+  padding: 0.06rem 0.22rem;
+  align-self: flex-start;
+}
+
+.combat-cell-empty-hint {
+  margin-top: auto;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* Tile Inspector under Grid */
+.combat-inspector {
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.combat-inspector-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+/* Plain-Language Tactical Orders Panel */
+.combat-active-unit-box {
+  padding: 0.8rem 0.9rem;
+  border-radius: var(--radius-sm);
+  border: 2px solid var(--accent-primary);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.combat-unit-stats-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.combat-stat-chip {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 0.16rem 0.45rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.combat-orders-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.combat-order-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.combat-order-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.6rem 0.7rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+}
+
+.combat-order-item-attack {
+  border-left: 4px solid var(--status-danger);
+}
+
+.combat-order-item-move {
+  border-left: 4px solid var(--accent-secondary);
+}
+
+.combat-order-headline {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.combat-order-detail {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.combat-manual-move-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.combat-select {
+  flex: 1;
+  min-width: 11rem;
+  min-height: 2.25rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+/* Live Battle Log */
+.combat-log-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.combat-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+.combat-log-entry {
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.85rem;
+  color: var(--text-primary);
+}
+
+.combat-log-entry-latest {
+  border-left: 4px solid var(--accent-primary);
+  font-weight: 600;
+}
+
+/* High-Contrast & Reduced-Motion Overrides */
+.combat-hc .combat-terrain-forest,
+.combat-hc .combat-terrain-hills,
+.combat-hc .combat-terrain-swamp,
+.combat-hc .combat-terrain-plains {
+  background: var(--bg-elevated);
+}
+
+.combat-hc .combat-cell-active-unit {
+  box-shadow: 0 0 0 3px var(--accent-primary);
+}
+
+.combat-reduced-motion *,
+.combat-reduced-motion *::before,
+.combat-reduced-motion *::after {
+  transition: none !important;
+  animation: none !important;
+}

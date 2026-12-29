@@ -1,0 +1,16 @@
+{
+  "name": "@tatara/agent-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@tatara/contracts": "*",
+    "@tatara/game-data": "*",
+    "@tatara/server": "*",
+    "@tatara/sim-core": "*"
+  }
+}
