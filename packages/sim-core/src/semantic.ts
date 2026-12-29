@@ -1,5 +1,6 @@
 import {
   LLMActionChoiceSchema,
+  type BuildingDef,
   type BuildingStatusSummary,
   type GameCommand,
   type LegalAction,
@@ -18,12 +19,20 @@ import {
 } from './economy.js';
 import { isBuildingUnlockedForPlayer } from './engine.js';
 import {
+  countBoxedInTiles,
   findPlacementCandidates,
   formatFacingDirection,
   getAvailableExpansionPlots,
   getEntranceInfo,
   getRotatedFootprint,
+  planRoadExtension,
+  planRoadToBuilding,
+  planUnboxingMove,
 } from './grid.js';
+
+/** Road actions at or above EXTEND_ROAD_PRIORITY are planned routes, not decorative paving. */
+export const EXTEND_ROAD_PRIORITY = 72;
+export const RECONNECT_ROAD_PRIORITY = 95;
 
 export interface SemanticObservationOptions {
   /** Keeps action list concise (ideal for 3B-8B local LLM context windows). Default: true. */
@@ -242,7 +251,7 @@ export function buildSemanticObservation(
   }
 
   // Buildable buildings via Smart Placement Solver
-  let anyRoadBuildingBlockedBySpace = false;
+  const roadBlockedDefs: BuildingDef[] = [];
   for (const def of registry.buildings.values()) {
     if (def.category === 'town_hall') continue;
     if (!isBuildingUnlockedForPlayer(hydratedPlayer, def.id, registry)) continue;
@@ -255,19 +264,14 @@ export function buildSemanticObservation(
       registry,
       def,
       maxSlotsPerBuilding,
-    );
+    ).filter((c) => !c.blocksRoadGrowth);
     if (candidates.length === 0) {
-      if (def.requiresRoad) anyRoadBuildingBlockedBySpace = true;
+      if (def.requiresRoad) roadBlockedDefs.push(def);
       continue;
     }
 
-    // In compact mode, only include road placement when road frontage is needed or road adds happiness
-    if (
-      compactActions &&
-      def.category === 'road' &&
-      !anyRoadBuildingBlockedBySpace &&
-      def.happinessProvided === 0
-    ) {
+    // In compact mode, plain roads are only offered as planned extensions below
+    if (compactActions && def.category === 'road' && def.happinessProvided === 0) {
       continue;
     }
 
@@ -291,34 +295,60 @@ export function buildSemanticObservation(
     }
   }
 
-  // If compact mode skipped roads earlier, ensure a road extension is offered when road space ran out
-  if (compactActions && anyRoadBuildingBlockedBySpace) {
-    const unlockedRoads = [...registry.buildings.values()].filter(
-      (d) =>
-        d.category === 'road' &&
-        isBuildingUnlockedForPlayer(hydratedPlayer, d.id, registry) &&
-        canAfford(hydratedPlayer.inventory, d.buildCost),
-    );
-    const bestRoad = unlockedRoads.sort((a, b) => b.happinessProvided - a.happinessProvided)[0];
-    if (bestRoad && !legalActions.some((a) => a.actionId.startsWith(`build_${bestRoad.id}_`))) {
-      const roadCands = findPlacementCandidates(hydratedPlayer.city, registry, bestRoad, 1);
-      const best = roadCands[0];
-      if (best) {
-        legalActions.push({
-          actionId: `build_${bestRoad.id}_${best.col}_${best.row}`,
-          category: 'build',
-          label: `Extend ${bestRoad.name} at (${best.col},${best.row})`,
-          description: `Opens new road-connected building space. Spot: ${best.summary}.`,
-          command: {
-            type: 'place_building',
-            defId: bestRoad.id,
-            col: best.col,
-            row: best.row,
-          },
-          priorityHint: 72,
-        });
-      }
+  // Offer the next road tile toward a usable spot, or toward a building that lost its connection
+  const offline = hydratedPlayer.city.buildings.find((b) => {
+    const def = registry.getBuilding(b.defId);
+    return def.requiresRoad && !metrics.connectivity.connectedBuildingIds.has(b.instanceId);
+  });
+  const reconnectPath = offline
+    ? planRoadToBuilding(hydratedPlayer.city, registry, offline)
+    : null;
+  let roadTile = reconnectPath?.[0];
+  for (const def of roadBlockedDefs) {
+    if (roadTile) break;
+    roadTile = planRoadExtension(hydratedPlayer.city, registry, def)?.path[0];
+  }
+  if (roadTile) {
+    const { col, row } = roadTile;
+    const bestRoad = [...registry.buildings.values()]
+      .filter(
+        (d) =>
+          d.category === 'road' &&
+          isBuildingUnlockedForPlayer(hydratedPlayer, d.id, registry) &&
+          canAfford(hydratedPlayer.inventory, d.buildCost),
+      )
+      .sort((a, b) => b.happinessProvided - a.happinessProvided)[0];
+    if (bestRoad) {
+      const actionId = `build_${bestRoad.id}_${col}_${row}`;
+      const duplicate = legalActions.findIndex((a) => a.actionId === actionId);
+      if (duplicate >= 0) legalActions.splice(duplicate, 1);
+      legalActions.push({
+        actionId,
+        category: 'build',
+        label: `Extend ${bestRoad.name} at (${col},${row})`,
+        description: reconnectPath
+          ? `Reconnects ${registry.getBuilding(offline!.defId).name} to the Town Hall road network.`
+          : 'Opens new road-connected building space.',
+        command: { type: 'place_building', defId: bestRoad.id, col, row },
+        priorityHint: reconnectPath ? RECONNECT_ROAD_PRIORITY : EXTEND_ROAD_PRIORITY,
+      });
     }
+  }
+
+  // A walled-in city can only grow again by moving a building out of the road's way
+  const boxedInTiles = countBoxedInTiles(hydratedPlayer.city, registry);
+  const unboxing = boxedInTiles > 0 ? planUnboxingMove(hydratedPlayer.city, registry) : null;
+  if (unboxing) {
+    const { building, col, row, rotation } = unboxing;
+    const name = registry.getBuilding(building.defId).name;
+    legalActions.push({
+      actionId: `move_${building.instanceId}_${col}_${row}${rotation ? `_r${rotation}` : ''}`,
+      category: 'manage',
+      label: `Move ${name} (${building.instanceId}) to (${col},${row})`,
+      description: `Free move that reopens road access to ${boxedInTiles} walled-off tiles. It may need a road to reconnect.`,
+      command: { type: 'move_building', instanceId: building.instanceId, col, row, rotation },
+      priorityHint: 88,
+    });
   }
 
   legalActions.sort((a, b) => b.priorityHint - a.priorityHint || a.actionId.localeCompare(b.actionId));
@@ -328,6 +358,11 @@ export function buildSemanticObservation(
   if (disconnected > 0) {
     alerts.push(
       `${disconnected} building${disconnected === 1 ? ' is' : 's are'} disconnected from the Town Hall road network.`,
+    );
+  }
+  if (boxedInTiles > 0) {
+    alerts.push(
+      `Roads are walled in: ${boxedInTiles} free tiles cannot be reached. Move or sell a building beside a road to grow again.`,
     );
   }
   if (readyToCollect > 0) {

@@ -9,6 +9,7 @@ import {
   extractRewardTokens,
   extractSectorTerrainBadges,
   formatEraName,
+  formatRefightStatus,
   formatVisibilityLabel,
   getOutcomeBadgeClass,
   getUnitMeta,
@@ -178,7 +179,12 @@ export function CombatCampaignPanel({
   const isWorkshopDraftActive = staffingMultiplier < 1;
   const draftedFromWorkshops =
     observation.population.available < 0 ? Math.abs(observation.population.available) : 0;
-  const canLaunchSelectedBattle = squad.length > 0 && !busy && selectedSector !== null;
+  const lockReason = selectedSector?.lockReason ?? null;
+  const refightStatus = selectedSector
+    ? formatRefightStatus(selectedSector, observation.timestampMs)
+    : null;
+  const canLaunchSelectedBattle =
+    squad.length > 0 && !busy && selectedSector !== null && lockReason === null;
 
   return (
     <div
@@ -326,6 +332,8 @@ export function CombatCampaignPanel({
                       </span>
                       {sector.conquered ? (
                         <span className="badge badge-ready">✓ Conquered</span>
+                      ) : sector.locked ? (
+                        <span className="badge badge-neutral">🔒 Locked</span>
                       ) : isSelected ? (
                         <span className="badge badge-info">★ Target</span>
                       ) : (
@@ -632,6 +640,8 @@ export function CombatCampaignPanel({
               </span>
               {selectedSector.conquered ? (
                 <span className="badge badge-ready">✓ Conquered</span>
+              ) : selectedSector.locked ? (
+                <span className="badge badge-neutral">🔒 Locked</span>
               ) : (
                 <span className="badge badge-warning">Unconquered</span>
               )}
@@ -783,7 +793,11 @@ export function CombatCampaignPanel({
 
           {/* Big Primary Battle Action Bar */}
           <div className="combat-cta-bar">
-            {squad.length === 0 ? (
+            {lockReason ? (
+              <p className="combat-staffing-alert" role="status">
+                {lockReason}
+              </p>
+            ) : squad.length === 0 ? (
               <p className="combat-staffing-alert" role="status">
                 Levy at least 1 unit in Step 2 above to unlock battle commands.
               </p>
@@ -793,6 +807,7 @@ export function CombatCampaignPanel({
                 {squad.length === 1 ? 'unit' : 'units'}.
               </span>
             )}
+            {refightStatus && <p className="combat-muted">{refightStatus}</p>}
 
             <div className="combat-launch-actions">
               <button
@@ -800,9 +815,10 @@ export function CombatCampaignPanel({
                 className="btn btn-primary combat-btn-xl"
                 disabled={!canLaunchSelectedBattle}
                 title={
-                  squad.length === 0
+                  lockReason ??
+                  (squad.length === 0
                     ? 'Levy at least 1 unit in Step 2 first'
-                    : `Run instant algorithmic Auto-Battle against ${selectedSector.name}`
+                    : `Run instant algorithmic Auto-Battle against ${selectedSector.name}`)
                 }
                 onClick={() => {
                   onAnnounce(`Executing instant Auto-Battle against ${selectedSector.name}.`);
@@ -817,9 +833,10 @@ export function CombatCampaignPanel({
                 className="btn btn-secondary combat-btn-xl"
                 disabled={!canLaunchSelectedBattle}
                 title={
-                  squad.length === 0
+                  lockReason ??
+                  (squad.length === 0
                     ? 'Levy at least 1 unit in Step 2 first'
-                    : `Command your ${squad.length}-unit squad manually on the 8×6 tactical grid`
+                    : `Command your ${squad.length}-unit squad manually on the 8×6 tactical grid`)
                 }
                 onClick={() => {
                   onAnnounce(

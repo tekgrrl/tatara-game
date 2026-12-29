@@ -383,13 +383,12 @@ export function startBattleRequest(
   worldId: string,
   playerId: string,
   sectorId: string,
-  squad?: UnitType[],
 ): Promise<BattleStartResponse> {
   return requestJson<BattleStartResponse>(
     `/api/worlds/${encodeURIComponent(worldId)}/battles/start`,
     {
       method: 'POST',
-      body: JSON.stringify({ playerId, sectorId, ...(squad ? { squad } : {}) }),
+      body: JSON.stringify({ playerId, sectorId }),
     },
   );
 }

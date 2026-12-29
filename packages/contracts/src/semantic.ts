@@ -16,6 +16,8 @@ export const PlacementCandidateSchema = z.object({
   connectedToRoad: z.boolean(),
   summary: z.string().min(1),
   score: z.number(),
+  /** True when building here would cut free land off from the road network. */
+  blocksRoadGrowth: z.boolean().optional(),
 });
 export type PlacementCandidate = z.infer<typeof PlacementCandidateSchema>;
 

@@ -362,6 +362,220 @@ export function getAvailableExpansionPlots(city: CityState): PlotCoord[] {
   return results;
 }
 
+/** Small leftover pockets are unavoidable; stranding more than this counts as sealing land off. */
+const MAX_STRANDED_TILES = 3;
+/** A city is boxed in when roads can reach fewer than this many tiles... */
+const BOXED_IN_REACH = 4;
+/** ...while at least this much free land is out of reach. */
+const BOXED_IN_UNREACHABLE = 12;
+
+interface RoadLand {
+  free: Set<string>;
+  /** Road tiles needed to extend the connected network onto each reachable free tile. */
+  distance: Map<string, number>;
+  previous: Map<string, GridCoord>;
+  /** Free tiles a road can be placed on right now. */
+  frontier: GridCoord[];
+}
+
+function analyzeRoadLand(city: CityState, registry: GameDataRegistry): RoadLand {
+  const { width, height } = getGridDimensions(city);
+  const occupancy = buildOccupancyMap(city, registry);
+  const unlocked = new Set(city.unlockedPlots);
+  const free = new Set<string>();
+  for (let row = 0; row < height; row++) {
+    for (let col = 0; col < width; col++) {
+      const plot = encodePlot(Math.floor(col / city.plotSize), Math.floor(row / city.plotSize));
+      const key = encodeTile(col, row);
+      if (unlocked.has(plot) && !occupancy.has(key)) free.add(key);
+    }
+  }
+
+  const frontier: GridCoord[] = [];
+  const distance = new Map<string, number>();
+  const previous = new Map<string, GridCoord>();
+  const addFrontier = (tile: GridCoord) => {
+    const key = encodeTile(tile.col, tile.row);
+    if (free.has(key) && !distance.has(key)) {
+      distance.set(key, 1);
+      frontier.push(tile);
+    }
+  };
+  for (const key of computeRoadConnectivity(city, registry).connectedRoadTiles) {
+    const [col, row] = key.split(',').map(Number) as [number, number];
+    getOrthogonalNeighbors(col, row).forEach(addFrontier);
+  }
+  const townHall = city.buildings.find((b) => registry.getBuilding(b.defId).category === 'town_hall');
+  if (townHall) {
+    const { width: w, height: h } = getRotatedFootprint(
+      registry.getBuilding(townHall.defId).footprint,
+      townHall.rotation ?? 0,
+    );
+    getFootprintAdjacentTiles(townHall.col, townHall.row, w, h).forEach(addFrontier);
+  }
+
+  const queue = [...frontier];
+  for (let head = 0; head < queue.length; head++) {
+    const tile = queue[head]!;
+    const steps = distance.get(encodeTile(tile.col, tile.row))!;
+    for (const next of getOrthogonalNeighbors(tile.col, tile.row)) {
+      const key = encodeTile(next.col, next.row);
+      if (!free.has(key) || distance.has(key)) continue;
+      distance.set(key, steps + 1);
+      previous.set(key, tile);
+      queue.push(next);
+    }
+  }
+  return { free, distance, previous, frontier };
+}
+
+/**
+ * Counts free tiles that lose road access if `footprint` is built on. Tiles in `newRoads`
+ * become road, so they keep the land beyond them reachable.
+ */
+function countStrandedTiles(
+  land: RoadLand,
+  footprint: readonly GridCoord[],
+  newRoads: readonly GridCoord[] = [],
+): number {
+  const blocked = new Set(footprint.map((t) => encodeTile(t.col, t.row)));
+  const seen = new Set<string>();
+  const queue: GridCoord[] = [];
+  const visit = (tile: GridCoord) => {
+    const key = encodeTile(tile.col, tile.row);
+    if (!land.free.has(key) || blocked.has(key) || seen.has(key)) return;
+    seen.add(key);
+    queue.push(tile);
+  };
+  land.frontier.forEach(visit);
+  newRoads.forEach(visit);
+  for (let head = 0; head < queue.length; head++) {
+    getOrthogonalNeighbors(queue[head]!.col, queue[head]!.row).forEach(visit);
+  }
+  let covered = 0;
+  for (const key of blocked) if (land.distance.has(key)) covered++;
+  return land.distance.size - covered - seen.size;
+}
+
+export interface RoadExtensionPlan {
+  /** Road tiles to place, in order, starting from the existing network. */
+  path: GridCoord[];
+  col: number;
+  row: number;
+  rotation: BuildingRotation;
+}
+
+function traceRoadPath(land: RoadLand, target: GridCoord): GridCoord[] {
+  const path: GridCoord[] = [];
+  let tile: GridCoord | undefined = target;
+  while (tile) {
+    path.push(tile);
+    tile = land.previous.get(encodeTile(tile.col, tile.row));
+  }
+  return path.reverse();
+}
+
+/** Finds the shortest road extension that opens a usable spot for `def`, or null if none exists. */
+export function planRoadExtension(
+  city: CityState,
+  registry: GameDataRegistry,
+  def: BuildingDef,
+): RoadExtensionPlan | null {
+  const land = analyzeRoadLand(city, registry);
+  const { width, height } = getGridDimensions(city);
+  const options: Array<{ steps: number; col: number; row: number; rotation: BuildingRotation }> = [];
+  for (const rotation of ALL_ROTATIONS) {
+    const size = getRotatedFootprint(def.footprint, rotation);
+    for (let row = 0; row <= height - size.height; row++) {
+      for (let col = 0; col <= width - size.width; col++) {
+        const { roadCheckTile } = getEntranceInfo(col, row, def, rotation);
+        const steps = land.distance.get(encodeTile(roadCheckTile.col, roadCheckTile.row));
+        if (steps === undefined) continue;
+        const tiles = getFootprintTiles(col, row, size.width, size.height);
+        if (tiles.every((t) => land.free.has(encodeTile(t.col, t.row)))) {
+          options.push({ steps, col, row, rotation });
+        }
+      }
+    }
+  }
+  options.sort(
+    (a, b) => a.steps - b.steps || a.row - b.row || a.col - b.col || a.rotation - b.rotation,
+  );
+
+  for (const { col, row, rotation } of options) {
+    const path = traceRoadPath(land, getEntranceInfo(col, row, def, rotation).roadCheckTile);
+    const size = getRotatedFootprint(def.footprint, rotation);
+    const crossesFootprint = path.some(
+      (t) => t.col >= col && t.col < col + size.width && t.row >= row && t.row < row + size.height,
+    );
+    if (crossesFootprint) continue;
+    const footprint = getFootprintTiles(col, row, size.width, size.height);
+    if (countStrandedTiles(land, footprint, path) <= MAX_STRANDED_TILES) {
+      return { path, col, row, rotation };
+    }
+  }
+  return null;
+}
+
+/** Finds the road tiles needed to connect an already placed building's entrance, or null. */
+export function planRoadToBuilding(
+  city: CityState,
+  registry: GameDataRegistry,
+  building: PlacedBuilding,
+): GridCoord[] | null {
+  const land = analyzeRoadLand(city, registry);
+  const { roadCheckTile } = getEntranceInfo(
+    building.col,
+    building.row,
+    registry.getBuilding(building.defId),
+    building.rotation ?? 0,
+  );
+  return land.distance.has(encodeTile(roadCheckTile.col, roadCheckTile.row))
+    ? traceRoadPath(land, roadCheckTile)
+    : null;
+}
+
+/** Number of free tiles walled off when the road network has nowhere left to grow, otherwise 0. */
+export function countBoxedInTiles(city: CityState, registry: GameDataRegistry): number {
+  const land = analyzeRoadLand(city, registry);
+  const unreachable = land.free.size - land.distance.size;
+  return land.distance.size < BOXED_IN_REACH && unreachable >= BOXED_IN_UNREACHABLE
+    ? unreachable
+    : 0;
+}
+
+export interface UnboxingMove {
+  building: PlacedBuilding;
+  col: number;
+  row: number;
+  rotation: BuildingRotation;
+}
+
+/** For a boxed-in city, finds one building that can move to let the road network grow again. */
+export function planUnboxingMove(city: CityState, registry: GameDataRegistry): UnboxingMove | null {
+  const reachNow = analyzeRoadLand(city, registry).distance.size;
+  let best: (UnboxingMove & { cost: number }) | null = null;
+
+  for (const building of city.buildings) {
+    const def = registry.getBuilding(building.defId);
+    if (def.category === 'town_hall' || def.category === 'road') continue;
+    const area = def.footprint.width * def.footprint.height;
+    const without = { ...city, buildings: city.buildings.filter((b) => b !== building) };
+    const reachWithout = analyzeRoadLand(without, registry).distance.size;
+    if (reachWithout - area < reachNow + BOXED_IN_UNREACHABLE) continue;
+
+    const spot = findPlacementCandidates(without, registry, def, 1).find((c) => !c.blocksRoadGrowth);
+    const plan = spot ? null : def.requiresRoad ? planRoadExtension(without, registry, def) : null;
+    const target = spot ?? plan;
+    if (!target) continue;
+    const cost = (plan?.path.length ?? 0) * 10 + area;
+    if (!best || cost < best.cost) {
+      best = { building, col: target.col, row: target.row, rotation: target.rotation, cost };
+    }
+  }
+  return best;
+}
+
 function describeDirectionFromTownHall(
   city: CityState,
   registry: GameDataRegistry,
@@ -506,5 +720,27 @@ export function findPlacementCandidates(
   candidates.sort(
     (a, b) => b.score - a.score || a.row - b.row || a.col - b.col || a.rotation - b.rotation,
   );
-  return candidates.slice(0, maxCandidates);
+  if (def.category === 'road') {
+    return candidates.slice(0, maxCandidates);
+  }
+
+  // Prefer spots that keep free land reachable; offer sealing spots last, clearly labelled.
+  const land = analyzeRoadLand(city, registry);
+  const safe: PlacementCandidate[] = [];
+  const sealing: PlacementCandidate[] = [];
+  for (const cand of candidates) {
+    if (safe.length >= maxCandidates) break;
+    const { width: w, height: h } = getRotatedFootprint(def.footprint, cand.rotation);
+    const stranded = countStrandedTiles(land, getFootprintTiles(cand.col, cand.row, w, h));
+    if (stranded <= MAX_STRANDED_TILES) {
+      safe.push(cand);
+    } else {
+      sealing.push({
+        ...cand,
+        blocksRoadGrowth: true,
+        summary: `${cand.summary}, cuts ${stranded} free tiles off from roads`,
+      });
+    }
+  }
+  return [...safe, ...sealing].slice(0, maxCandidates);
 }

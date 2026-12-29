@@ -152,7 +152,6 @@ const ContributeWonderBodySchema = z.object({
 const StartBattleBodySchema = z.object({
   playerId: z.string().min(1),
   sectorId: z.string().min(1),
-  squad: z.array(UnitTypeSchema).max(8).optional(),
 });
 
 const ForecastBattleBodySchema = z.object({
@@ -980,7 +979,6 @@ export async function buildServer(
         parsed.data.playerId,
         parsed.data.sectorId,
         nowMs,
-        parsed.data.squad,
         registry,
       );
       if (!res.ok) {

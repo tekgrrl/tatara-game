@@ -109,7 +109,7 @@ export function AutoBattleReportView({
 
           {isVictory && !report.rewardsGranted && (
             <p className="combat-muted">
-              Skirmish victory recorded (first-conquest rewards already claimed).
+              No rewards this time: this sector already paid out in the last 24 hours.
             </p>
           )}
         </div>
