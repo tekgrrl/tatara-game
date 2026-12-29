@@ -343,8 +343,11 @@ export function acceptTradeOfferForPlayer(
     };
   }
 
+  const TRADE_ACCEPT_SCORE = 10;
+
   const updatedBuyerState = {
     ...buyer.state,
+    score: buyer.state.score + TRADE_ACCEPT_SCORE,
     lastActiveAtMs: Math.max(buyer.state.lastActiveAtMs, nowMs),
     inventory: {
       ...buyer.state.inventory,
@@ -359,6 +362,7 @@ export function acceptTradeOfferForPlayer(
 
   const updatedCreatorState = {
     ...creator.state,
+    score: creator.state.score + TRADE_ACCEPT_SCORE,
     inventory: {
       ...creator.state.inventory,
       goods: {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_GAME_DATA } from '@tatara/game-data';
 import { createStarterPlayer } from '../city.js';
-import { executeCommand } from '../engine.js';
+import { executeCommand, getBuildingPlacementScore } from '../engine.js';
+import { computeRoadConnectivity } from '../grid.js';
 
 describe('command execution engine', () => {
   const T0 = 1_700_000_000_000;
@@ -81,5 +83,53 @@ describe('command execution engine', () => {
     if (!sellRes.ok) {
       expect(sellRes.code).toBe('INSUFFICIENT_POPULATION');
     }
+  });
+
+  it('prevents free Dirt Trail score farming and deducts placement score when selling paid buildings', () => {
+    const starter = createStarterPlayer({ id: 'p1', name: 'Founder', nowMs: T0 });
+    // Starter road extends cleanly to (4, 6) along the full West edge of Hunter Camp and keeps all buildings connected
+    expect(
+      starter.city.buildings.some((b) => b.defId === 'dirt_trail' && b.col === 4 && b.row === 6),
+    ).toBe(true);
+    const conn = computeRoadConnectivity(starter.city, DEFAULT_GAME_DATA);
+    for (const b of starter.city.buildings) {
+      expect(conn.connectedBuildingIds.has(b.instanceId)).toBe(true);
+    }
+
+    // Free Dirt Trail gives 0 placement score
+    expect(getBuildingPlacementScore(DEFAULT_GAME_DATA.getBuilding('dirt_trail'))).toBe(0);
+    const placeRoad = executeCommand(
+      starter,
+      { type: 'place_building', defId: 'dirt_trail', col: 4, row: 7 },
+      T0,
+    );
+    expect(placeRoad.ok).toBe(true);
+    if (!placeRoad.ok) return;
+    expect(placeRoad.state.score).toBe(starter.score);
+
+    // Paid building (Hut: 20c + 10s -> +12 score; Pottery: 220c + 100s -> +64 score)
+    expect(getBuildingPlacementScore(DEFAULT_GAME_DATA.getBuilding('hut'))).toBe(12);
+    expect(getBuildingPlacementScore(DEFAULT_GAME_DATA.getBuilding('hunter'))).toBe(15);
+    expect(getBuildingPlacementScore(DEFAULT_GAME_DATA.getBuilding('stilt_house'))).toBe(28);
+    expect(getBuildingPlacementScore(DEFAULT_GAME_DATA.getBuilding('pottery'))).toBe(64);
+
+    const placeHut = executeCommand(
+      placeRoad.state,
+      { type: 'place_building', defId: 'hut', col: 2, row: 5, rotation: 180 },
+      T0,
+    );
+    expect(placeHut.ok).toBe(true);
+    if (!placeHut.ok) return;
+    expect(placeHut.state.score).toBe(starter.score + 12);
+
+    const newHut = placeHut.state.city.buildings[placeHut.state.city.buildings.length - 1]!;
+    const sellHut = executeCommand(
+      placeHut.state,
+      { type: 'sell_building', instanceId: newHut.instanceId },
+      T0 + 15_000,
+    );
+    expect(sellHut.ok).toBe(true);
+    if (!sellHut.ok) return;
+    expect(sellHut.state.score).toBe(starter.score);
   });
 });

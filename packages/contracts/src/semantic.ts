@@ -88,6 +88,8 @@ export const SemanticObservationSchema = z.object({
     total: z.number().int().min(0),
     used: z.number().int().min(0),
     available: z.number().int(),
+    levied: z.number().int().min(0).optional(),
+    staffingMultiplier: z.number().min(0).max(1).optional(),
   }),
   happiness: z.object({
     provided: z.number().int().min(0),

@@ -1,5 +1,6 @@
 import {
   GameCommandSchema,
+  type BuildingDef,
   type DomainEvent,
   type GameCommand,
   type PlacedBuilding,
@@ -66,6 +67,16 @@ export function isBuildingUnlockedForPlayer(
   const def = registry.getBuilding(defId);
   if (!def.unlockedByTech) return true;
   return player.research.unlockedTechs.includes(def.unlockedByTech);
+}
+
+/**
+ * Pure helper computing placement/sell score for a building definition.
+ * Free buildings (e.g. Dirt Trail) grant 0 score to prevent free build/sell farming.
+ */
+export function getBuildingPlacementScore(def: Pick<BuildingDef, 'buildCost'>): number {
+  const totalCost = (def.buildCost.coins ?? 0) + (def.buildCost.supplies ?? 0);
+  if (totalCost <= 0) return 0;
+  return Math.max(12, Math.round(totalCost / 5));
 }
 
 /**
@@ -138,11 +149,16 @@ export function executeCommand(
         };
       }
       const metrics = computeCityMetrics(state, registry, nowMs);
-      if (def.populationRequired > metrics.populationAvailable) {
+      if (def.populationRequired > 0 && def.populationRequired > metrics.populationAvailable) {
+        const freePop = Math.max(0, metrics.populationAvailable);
+        const draftedNote =
+          metrics.populationAvailable < 0
+            ? `; ${Math.abs(metrics.populationAvailable)} drafted from workshops`
+            : '';
         return {
           ok: false,
           code: 'INSUFFICIENT_POPULATION',
-          error: `${def.name} requires ${def.populationRequired} available population (have ${metrics.populationAvailable}).`,
+          error: `${def.name} requires ${def.populationRequired} free population (have ${freePop} free${draftedNote}).`,
         };
       }
 
@@ -160,8 +176,7 @@ export function executeCommand(
         activeProduction: null,
       };
 
-      const scoreGain =
-        Math.max(5, Math.round(((def.buildCost.coins ?? 0) + (def.buildCost.supplies ?? 0)) / 10));
+      const scoreGain = getBuildingPlacementScore(def);
 
       const nextState: PlayerState = {
         ...state,
@@ -262,8 +277,10 @@ export function executeCommand(
 
       const refundCoins = Math.floor((def.buildCost.coins ?? 0) * 0.25);
       const refundSupplies = Math.floor((def.buildCost.supplies ?? 0) * 0.25);
+      const scorePenalty = getBuildingPlacementScore(def);
       const nextState: PlayerState = {
         ...state,
+        score: Math.max(0, state.score - scorePenalty),
         inventory: {
           ...state.inventory,
           coins: state.inventory.coins + refundCoins,
@@ -438,7 +455,7 @@ export function executeCommand(
         const isMotivated = def.category === 'production' && Boolean(target.motivatedBy);
         const mult =
           def.category === 'production'
-            ? metrics.productivityMultiplier * (isMotivated ? 2 : 1)
+            ? metrics.productivityMultiplier * metrics.staffingMultiplier * (isMotivated ? 2 : 1)
             : 1;
         const added = addResources(state.inventory, option.outputs, mult);
         rewardInventory = added.inventory;
@@ -531,7 +548,7 @@ export function executeCommand(
           const isMotivated = def.category === 'production' && Boolean(b.motivatedBy);
           const mult =
             def.category === 'production'
-              ? metrics.productivityMultiplier * (isMotivated ? 2 : 1)
+              ? metrics.productivityMultiplier * metrics.staffingMultiplier * (isMotivated ? 2 : 1)
               : 1;
           const added = addResources(nextInventory, option.outputs, mult);
           nextInventory = added.inventory;
@@ -627,7 +644,7 @@ export function executeCommand(
       const nextInvested = alreadyInvested + spent;
       const nextState: PlayerState = {
         ...state,
-        score: state.score + spent * 5,
+        score: state.score + spent * 4,
         research: {
           ...state.research,
           points: state.research.points - spent,
@@ -695,7 +712,7 @@ export function executeCommand(
       const nextState: PlayerState = {
         ...state,
         era: nextEra,
-        score: state.score + 50 + (advancedEra ? 200 : 0),
+        score: state.score + 35 + (advancedEra ? 150 : 0),
         inventory: deductCost(state.inventory, tech.unlockCost),
         research: {
           ...state.research,
@@ -754,7 +771,7 @@ export function executeCommand(
       const nextPlots = [...state.city.unlockedPlots, plotKey].sort();
       const nextState: PlayerState = {
         ...state,
-        score: state.score + 40,
+        score: state.score + 25,
         city: {
           ...state.city,
           unlockedPlots: nextPlots,
@@ -785,6 +802,118 @@ export function executeCommand(
           makeEvent(state.id, eventSeq++, 'agent_notes_updated', nowMs, 'Updated agent notes.', {
             length: command.notes.length,
           }),
+        ],
+      };
+    }
+
+    case 'levy_unit': {
+      const unitDef = registry.units.get(command.unitType);
+      if (!unitDef) {
+        return {
+          ok: false,
+          code: 'UNKNOWN_ENTITY',
+          error: `Unknown unit type: ${command.unitType}`,
+        };
+      }
+      const currentSquad = state.army?.squad ?? [];
+      if (currentSquad.length >= 8) {
+        return {
+          ok: false,
+          code: 'NOT_ALLOWED',
+          error: 'Strike Squad is full (maximum 8 units). Dismiss a unit first.',
+        };
+      }
+      if (registry.getEraOrder(unitDef.era) > registry.getEraOrder(state.era)) {
+        const reqEra = registry.getEra(unitDef.era).name;
+        return {
+          ok: false,
+          code: 'TECH_LOCKED',
+          error: `${unitDef.name} requires reaching the ${reqEra}.`,
+        };
+      }
+      if (state.inventory.supplies < unitDef.equipSuppliesCost) {
+        return {
+          ok: false,
+          code: 'INSUFFICIENT_RESOURCES',
+          error: `Levying ${unitDef.name} requires ${unitDef.equipSuppliesCost} supplies (have ${state.inventory.supplies}).`,
+        };
+      }
+
+      const metrics = computeCityMetrics(state, registry, nowMs);
+      // Citizens are drawn from free population first; if needed, up to 80% of employed workshop
+      // workers can be temporarily drafted (reducing workshop output down to 50% floor).
+      const maxTemporaryDraft = Math.floor(metrics.populationUsed * 0.8);
+      const nextAvailable = metrics.populationAvailable - unitDef.populationCost;
+      if (nextAvailable < -maxTemporaryDraft) {
+        return {
+          ok: false,
+          code: 'INSUFFICIENT_POPULATION',
+          error: `Not enough citizens to levy ${unitDef.name} (needs ${unitDef.populationCost} pop). Build housing or dismiss a squad unit first.`,
+        };
+      }
+
+      const nextSquad = [...currentSquad, unitDef.id];
+      const nextState: PlayerState = {
+        ...state,
+        inventory: deductCost(state.inventory, { supplies: unitDef.equipSuppliesCost }),
+        army: { squad: nextSquad },
+      };
+
+      return {
+        ok: true,
+        state: nextState,
+        events: [
+          makeEvent(
+            state.id,
+            eventSeq++,
+            'unit_levied',
+            nowMs,
+            `Levied ${unitDef.name} into Strike Squad (${nextSquad.length}/8 units, -${unitDef.equipSuppliesCost} supplies, ${unitDef.populationCost} citizens).`,
+            {
+              unitType: unitDef.id,
+              squadSize: nextSquad.length,
+              populationCost: unitDef.populationCost,
+              equipSuppliesCost: unitDef.equipSuppliesCost,
+            },
+          ),
+        ],
+      };
+    }
+
+    case 'dismiss_unit': {
+      const currentSquad = state.army?.squad ?? [];
+      if (command.index < 0 || command.index >= currentSquad.length) {
+        return {
+          ok: false,
+          code: 'UNKNOWN_ENTITY',
+          error: `No squad unit at slot ${command.index + 1}.`,
+        };
+      }
+      const removedType = currentSquad[command.index]!;
+      const unitDef = registry.getUnit(removedType);
+      const nextSquad = currentSquad.filter((_, idx) => idx !== command.index);
+      const nextState: PlayerState = {
+        ...state,
+        army: { squad: nextSquad },
+      };
+
+      return {
+        ok: true,
+        state: nextState,
+        events: [
+          makeEvent(
+            state.id,
+            eventSeq++,
+            'unit_dismissed',
+            nowMs,
+            `Dismissed ${unitDef.name} from Strike Squad — ${unitDef.populationCost} citizens returned to ${state.city.name}.`,
+            {
+              unitType: removedType,
+              index: command.index,
+              squadSize: nextSquad.length,
+              returnedPopulation: unitDef.populationCost,
+            },
+          ),
         ],
       };
     }

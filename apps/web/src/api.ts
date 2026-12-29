@@ -1,7 +1,9 @@
-import type { BattleAction, GameCommand, GoodsId } from '@tatara/contracts';
+import type { BattleAction, GameCommand, GoodsId, UnitType } from '@tatara/contracts';
 import type {
   AidNeighborResponse,
+  AutoBattleResponse,
   BattleActionResponse,
+  BattleForecastResponse,
   BattleStartResponse,
   CampaignResponse,
   CommandSuccessResponse,
@@ -381,12 +383,43 @@ export function startBattleRequest(
   worldId: string,
   playerId: string,
   sectorId: string,
+  squad?: UnitType[],
 ): Promise<BattleStartResponse> {
   return requestJson<BattleStartResponse>(
     `/api/worlds/${encodeURIComponent(worldId)}/battles/start`,
     {
       method: 'POST',
-      body: JSON.stringify({ playerId, sectorId }),
+      body: JSON.stringify({ playerId, sectorId, ...(squad ? { squad } : {}) }),
+    },
+  );
+}
+
+export function forecastBattleRequest(
+  worldId: string,
+  playerId: string,
+  sectorId: string,
+  squad?: UnitType[],
+): Promise<BattleForecastResponse> {
+  return requestJson<BattleForecastResponse>(
+    `/api/worlds/${encodeURIComponent(worldId)}/battles/forecast`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ playerId, sectorId, ...(squad ? { squad } : {}) }),
+    },
+  );
+}
+
+export function runAutoBattleRequest(
+  worldId: string,
+  playerId: string,
+  sectorId: string,
+  seed?: number,
+): Promise<AutoBattleResponse> {
+  return requestJson<AutoBattleResponse>(
+    `/api/worlds/${encodeURIComponent(worldId)}/battles/auto-battle`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ playerId, sectorId, ...(seed !== undefined ? { seed } : {}) }),
     },
   );
 }

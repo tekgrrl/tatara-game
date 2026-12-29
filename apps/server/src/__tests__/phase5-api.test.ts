@@ -140,7 +140,7 @@ describe('Phase 5 REST API: Rotatable Placement, Guilds, Cooperative Wonders, an
     }
   });
 
-  it('runs full Campaign Map & Tactical Battle lifecycle (start, action, auto-resolve, rewards, retreat)', async () => {
+  it('runs full Citizen Levy -> Forecast -> Up-Front Auto-Battle -> Manual Grid Battle lifecycle', async () => {
     const { app } = await buildServer({ dbPath: ':memory:', nowFn: () => T0 });
     try {
       const lbRes = await app.inject({ method: 'GET', url: '/api/worlds/default/leaderboard' });
@@ -148,7 +148,11 @@ describe('Phase 5 REST API: Rotatable Placement, Guilds, Cooperative Wonders, an
         .json()
         .leaderboard.find((p: { controller: string }) => p.controller === 'human');
 
-      // 1. Fetch campaign sectors (4 sectors, none conquered yet)
+      // 1. Fetch campaign sectors (4 sectors, none conquered yet) & game-data has 5 units incl. archer
+      const gdRes = await app.inject({ method: 'GET', url: '/api/game-data' });
+      expect(gdRes.statusCode).toBe(200);
+      expect(gdRes.json().units.some((u: { id: string }) => u.id === 'archer')).toBe(true);
+
       const campRes = await app.inject({
         method: 'GET',
         url: `/api/worlds/default/campaign/${founder.playerId}`,
@@ -157,59 +161,81 @@ describe('Phase 5 REST API: Rotatable Placement, Guilds, Cooperative Wonders, an
       expect(campRes.json().sectors.length).toBe(4);
       expect(campRes.json().activeBattle).toBeNull();
 
-      // 2. Start Flint Ridge battle
-      const startRes = await app.inject({
+      // Starting manual battle or auto-battle with empty squad fails with 400
+      const emptyStart = await app.inject({
         method: 'POST',
         url: '/api/worlds/default/battles/start',
         payload: { playerId: founder.playerId, sectorId: 'flint_ridge' },
       });
-      expect(startRes.statusCode).toBe(201);
-      const battle = startRes.json().battle;
-      expect(battle.status).toBe('active');
-      expect(battle.legalMoves.length).toBeGreaterThan(0);
+      expect(emptyStart.statusCode).toBe(400);
 
-      // 3. Execute a legal move action
-      const move = battle.legalMoves[0];
-      const actRes = await app.inject({
+      const emptyForecast = await app.inject({
         method: 'POST',
-        url: `/api/battles/${battle.id}/action`,
-        payload: { action: { type: 'move', col: move.col, row: move.row } },
+        url: '/api/worlds/default/battles/forecast',
+        payload: { playerId: founder.playerId, sectorId: 'flint_ridge' },
       });
-      expect(actRes.statusCode).toBe(200);
+      expect(emptyForecast.statusCode).toBe(200);
+      expect(emptyForecast.json().forecast.canFight).toBe(false);
 
-      // 4. Auto-resolve Flint Ridge -> victory, rewards awarded, sector marked conquered!
-      const autoRes = await app.inject({
+      // 2. Levy 2 Spearfighters + 1 Archer + 1 Slinger into Strike Squad
+      for (const unitType of ['spearfighter', 'spearfighter', 'archer', 'slinger']) {
+        const levyRes = await app.inject({
+          method: 'POST',
+          url: `/api/players/${founder.playerId}/commands`,
+          payload: { type: 'levy_unit', unitType },
+        });
+        expect(levyRes.statusCode).toBe(200);
+      }
+
+      // Forecast now shows high win probability for Flint Ridge
+      const forecastRes = await app.inject({
         method: 'POST',
-        url: `/api/battles/${battle.id}/auto-resolve`,
+        url: '/api/worlds/default/battles/forecast',
+        payload: { playerId: founder.playerId, sectorId: 'flint_ridge' },
       });
-      expect(autoRes.statusCode).toBe(200);
-      expect(autoRes.json().battle.status).toBe('victory');
-      expect(autoRes.json().rewardsGranted).toBe(true);
-      expect(autoRes.json().observation.resources.coins).toBe(200 + 120);
-      expect(autoRes.json().observation.resources.goods.stone).toBe(10 + 5);
+      expect(forecastRes.statusCode).toBe(200);
+      expect(forecastRes.json().forecast.canFight).toBe(true);
+      expect(forecastRes.json().forecast.winProbability).toBeGreaterThanOrEqual(80);
 
-      // Verify campaign now shows Flint Ridge conquered
-      const campAfter = await app.inject({
-        method: 'GET',
-        url: `/api/worlds/default/campaign/${founder.playerId}`,
+      // 3. Run Up-Front Algorithmic Auto-Battle on Flint Ridge!
+      const autoBattleRes = await app.inject({
+        method: 'POST',
+        url: '/api/worlds/default/battles/auto-battle',
+        payload: { playerId: founder.playerId, sectorId: 'flint_ridge', seed: 1337 },
       });
-      const flint = campAfter
-        .json()
-        .sectors.find((s: { id: string }) => s.id === 'flint_ridge');
-      expect(flint.conquered).toBe(true);
+      expect(autoBattleRes.statusCode).toBe(200);
+      const abJson = autoBattleRes.json();
+      expect(abJson.report.outcome).toBe('victory');
+      expect(abJson.report.rewardsGranted).toBe(true);
+      expect(abJson.report.phases.length).toBeGreaterThanOrEqual(2);
+      expect(abJson.observation.resources.coins).toBe(200 + 120);
+      expect(abJson.observation.resources.goods.stone).toBe(10 + 5);
+      expect(
+        abJson.sectors.find((s: { id: string }) => s.id === 'flint_ridge').conquered,
+      ).toBe(true);
 
-      // 5. Start River Crossing and retreat cleanly
+      // 4. Launch Manual 8x6 Grid Battle on River Crossing with surviving squad, move, and retreat cleanly
       const start2 = await app.inject({
         method: 'POST',
         url: '/api/worlds/default/battles/start',
         payload: { playerId: founder.playerId, sectorId: 'river_crossing' },
       });
       expect(start2.statusCode).toBe(201);
-      const b2Id = start2.json().battle.id;
+      const battle2 = start2.json().battle;
+      expect(battle2.status).toBe('active');
+      expect(battle2.legalMoves.length).toBeGreaterThan(0);
+
+      const move = battle2.legalMoves[0];
+      const actRes = await app.inject({
+        method: 'POST',
+        url: `/api/battles/${battle2.id}/action`,
+        payload: { action: { type: 'move', col: move.col, row: move.row } },
+      });
+      expect(actRes.statusCode).toBe(200);
 
       const retreatRes = await app.inject({
         method: 'POST',
-        url: `/api/battles/${b2Id}/retreat`,
+        url: `/api/battles/${battle2.id}/retreat`,
       });
       expect(retreatRes.statusCode).toBe(200);
       expect(retreatRes.json().battle.status).toBe('retreated');

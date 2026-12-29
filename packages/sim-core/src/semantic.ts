@@ -248,7 +248,7 @@ export function buildSemanticObservation(
     if (!isBuildingUnlockedForPlayer(hydratedPlayer, def.id, registry)) continue;
     if (def.isUnique && hydratedPlayer.city.buildings.some((b) => b.defId === def.id)) continue;
     if (!canAfford(hydratedPlayer.inventory, def.buildCost)) continue;
-    if (def.populationRequired > metrics.populationAvailable) continue;
+    if (def.populationRequired > 0 && def.populationRequired > metrics.populationAvailable) continue;
 
     const candidates = findPlacementCandidates(
       hydratedPlayer.city,
@@ -345,6 +345,11 @@ export function buildSemanticObservation(
       `Add +${metrics.deltaToEnthusiastic} happiness to reach Enthusiastic (120% coin & supply output).`,
     );
   }
+  if (metrics.staffingMultiplier < 1) {
+    alerts.push(
+      `Citizen levy drafted workers from workshops — supply output temporarily at ${Math.round(metrics.staffingMultiplier * 100)}%. Build housing or dismiss squad units to restore 100%.`,
+    );
+  }
   if (metrics.populationAvailable < 20) {
     alerts.push(
       `Low available population (${metrics.populationAvailable}). Build residential housing before adding workshops.`,
@@ -381,6 +386,8 @@ export function buildSemanticObservation(
       total: metrics.populationTotal,
       used: metrics.populationUsed,
       available: metrics.populationAvailable,
+      levied: metrics.populationLevy,
+      staffingMultiplier: metrics.staffingMultiplier,
     },
     happiness: {
       provided: metrics.happinessProvided,

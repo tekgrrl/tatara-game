@@ -116,7 +116,7 @@ export function CommunityPanel({
               {world?.name ?? 'Tatara Valley'} — Living Neighborhood
             </h2>
             <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-              Visit neighbor cities in read-only Visual or Accessible mode, Motivate/Polish their
+              Visit neighbor cities in read-only Visual or Town Overview mode, Motivate/Polish their
               buildings for +{rewardCoins} coins every 24h, and watch persona dialogue unfold.
             </p>
           </div>
@@ -157,11 +157,38 @@ export function CommunityPanel({
         )}
       </div>
 
-      {/* Neighborhood Leaderboard */}
-      <article className="card" aria-labelledby="leaderboard-heading">
-        <h3 id="leaderboard-heading" className="card-title">
-          Neighborhood Leaderboard ({leaderboard.length})
-        </h3>
+      {/* Neighborhood Leaderboard (Full Width for Clean Techs / Buildings / Plots Columns) */}
+      <article className="card community-full-row" aria-labelledby="leaderboard-heading">
+        <div className="panel-header-row" style={{ marginBottom: '0.65rem' }}>
+          <h3 id="leaderboard-heading" className="card-title" style={{ margin: 0 }}>
+            Neighborhood Leaderboard ({leaderboard.length})
+          </h3>
+        </div>
+
+        <aside className="score-legend" aria-label="How score works">
+          <span className="score-legend-title">How Score Works:</span>
+          <ul className="score-legend-list">
+            <li>
+              <strong>Buildings:</strong> 12+ pts paid (cost-scaled; roads 0; selling deducts)
+            </li>
+            <li>
+              <strong>Research &amp; Eras:</strong> +4/RP, +35/tech, +150/Era
+            </li>
+            <li>
+              <strong>Expansions:</strong> +25/plot
+            </li>
+            <li>
+              <strong>Collections:</strong> coins, supplies &amp; goods
+            </li>
+            <li>
+              <strong>Social:</strong> +5 Aid, +10 Trade
+            </li>
+            <li>
+              <strong>Campaign:</strong> +60–250/sector victory
+            </li>
+          </ul>
+        </aside>
+
         <div className="data-table-wrap">
           <table className="data-table">
             <thead>
@@ -170,6 +197,9 @@ export function CommunityPanel({
                 <th scope="col">Player &amp; City</th>
                 <th scope="col">Controller</th>
                 <th scope="col">Era</th>
+                <th scope="col">Techs</th>
+                <th scope="col">Buildings</th>
+                <th scope="col">Plots</th>
                 <th scope="col">Score</th>
                 <th scope="col">Social Actions</th>
               </tr>
@@ -198,9 +228,6 @@ export function CommunityPanel({
                         {entry.cityName}
                         {persona ? ` · ${persona.archetype}` : ''}
                       </div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        {entry.unlockedTechsCount} techs &middot; {entry.buildingsCount} buildings
-                      </div>
                     </td>
                     <td>
                       <span className={badge.className}>{badge.label}</span>
@@ -217,7 +244,12 @@ export function CommunityPanel({
                       )}
                     </td>
                     <td>{entry.eraName}</td>
-                    <td>
+                    <td className="num-cell">{entry.unlockedTechsCount}</td>
+                    <td className="num-cell">{entry.buildingsCount}</td>
+                    <td className="num-cell">
+                      {entry.unlockedPlotsCount !== undefined ? entry.unlockedPlotsCount : '—'}
+                    </td>
+                    <td className="num-cell">
                       <strong>{entry.score.toLocaleString()}</strong>
                     </td>
                     <td>
@@ -269,7 +301,7 @@ export function CommunityPanel({
               })}
               {leaderboard.length === 0 && (
                 <tr>
-                  <td colSpan={6}>No players found in this world yet.</td>
+                  <td colSpan={9}>No players found in this world yet.</td>
                 </tr>
               )}
             </tbody>
@@ -311,7 +343,7 @@ export function CommunityPanel({
       </article>
 
       {/* Local LLM Benchmark Telemetry */}
-      <article className="card community-full-row" aria-labelledby="telemetry-heading">
+      <article className="card" aria-labelledby="telemetry-heading">
         <h3 id="telemetry-heading" className="card-title">
           Local LLM &amp; Agent Benchmark Telemetry
         </h3>
@@ -331,10 +363,9 @@ export function CommunityPanel({
                     <th scope="col">Model</th>
                     <th scope="col">Decisions</th>
                     <th scope="col">Valid</th>
-                    <th scope="col">Validity Rate</th>
+                    <th scope="col">Rate</th>
                     <th scope="col">Fallbacks</th>
                     <th scope="col">Avg Latency</th>
-                    <th scope="col">Avg Prompt</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -349,7 +380,6 @@ export function CommunityPanel({
                       <td>{Math.round(row.validityRate * 100)}%</td>
                       <td>{row.fallbacks}</td>
                       <td>{row.avgLatencyMs} ms</td>
-                      <td>{row.avgPromptChars.toLocaleString()} chars</td>
                     </tr>
                   ))}
                 </tbody>

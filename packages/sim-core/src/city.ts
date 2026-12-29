@@ -64,13 +64,14 @@ export function createStarterPlayer(
   const buildings: PlacedBuilding[] = [
     // Town Hall (4x4) in the northwest corner (0..3, 0..3)
     makeBuilding('town_hall', 0, 0),
-    // Connected Dirt Trail spine running south along col=4 (rows 0..5) and west along row=4
+    // Connected Dirt Trail spine running south along col=4 (rows 0..6) and west along row=4
     makeBuilding('dirt_trail', 4, 0),
     makeBuilding('dirt_trail', 4, 1),
     makeBuilding('dirt_trail', 4, 2),
     makeBuilding('dirt_trail', 4, 3),
     makeBuilding('dirt_trail', 4, 4),
     makeBuilding('dirt_trail', 4, 5),
+    makeBuilding('dirt_trail', 4, 6),
     makeBuilding('dirt_trail', 3, 4),
     makeBuilding('dirt_trail', 2, 4),
     makeBuilding('dirt_trail', 1, 4),
@@ -121,6 +122,9 @@ export function createStarterPlayer(
       unlockedPlots,
       availableExpansions: 0,
       buildings,
+    },
+    army: {
+      squad: [],
     },
   };
 }

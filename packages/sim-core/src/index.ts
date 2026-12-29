@@ -7,3 +7,4 @@ export * from './semantic.js';
 export * from './utility-ai.js';
 export * from './social.js';
 export * from './combat.js';
+export * from './auto-battle.js';
